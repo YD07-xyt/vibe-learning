@@ -135,6 +135,21 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .ai-note { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 .ai-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
 .ai-foot-r { display: flex; gap: 8px; }
+.ai-tabs { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); margin-bottom: 14px; }
+.ai-tabs button { flex: 1; border: 0; background: none; padding: 6px 10px; border-radius: 6px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
+.ai-tabs button:hover { color: var(--ink); }
+.ai-tabs button.on { background: var(--sheet); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(22, 32, 43, .08); }
+.ai-chk { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; user-select: none; }
+.ai-chk input { width: auto; margin: 0; accent-color: var(--accent); }
+.k-list { display: flex; flex-direction: column; gap: 8px; }
+.k-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); font-size: 13px; }
+.k-path { flex: 1; min-width: 0; font-family: var(--f-mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-badge { flex: none; font-size: 11.5px; color: var(--ok); background: var(--ok-soft); padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+.k-badge.miss { color: var(--r-contrast); background: color-mix(in srgb, var(--r-contrast) 12%, transparent); }
+.k-del { flex: none; border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 2px 6px; border-radius: 6px; font-size: 12.5px; }
+.k-del:hover { color: var(--r-contrast); background: color-mix(in srgb, var(--r-contrast) 10%, transparent); }
+.k-add { display: flex; gap: 8px; }
+.k-add .ai-inp { flex: 1; min-width: 0; font-family: var(--f-mono); font-size: 13px; }
 </style>
 
 <main class="home" id="home">
@@ -151,7 +166,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   <div id="projects" hidden><p class="list-h">我的学习</p><div class="list" id="list"></div></div>
   <div id="models" hidden><p class="list-h">思维模型</p><div class="mlist" id="mlist"></div></div>
 </main>
-<div class="modal" id="ai-modal" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title"><div class="modal-head"><b id="ai-modal-title">后端与模型</b><button type="button" class="btn sm" id="ai-modal-close">关闭</button></div><div class="modal-body" id="ai-modal-body"></div></div></div>
+<div class="modal" id="ai-modal" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title"><div class="modal-head"><b id="ai-modal-title">设置</b><button type="button" class="btn sm" id="ai-modal-close">关闭</button></div><div class="modal-body" id="ai-modal-body"></div></div></div>
 <script src="/_vendor/purify.min.js"></script>
 <script type="application/json" id="home-data">__HOME_JSON__</script>
 <script>
@@ -338,7 +353,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     }
   }
 
-  // 后端与模型选择
+  // 后端与模型 / 本地知识库设置
   const AI_NAMES = { opencode: 'OpenCode', dsh: 'dsh', claude: 'Claude Code' };
   const aiLabel = (ai) => {
     const a = AI_NAMES[ai && ai.agent] || (ai && ai.agent) || 'AI';
@@ -350,16 +365,103 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     if (data.course || !data.ai || location.protocol === 'file:') { $('ai-bar').hidden = true; return; }
     $('ai-bar').hidden = false;
     $('btn-ai').textContent = aiLabel(data.ai) + ' ▾';
-    $('btn-ai').title = '后端：' + (AI_NAMES[data.ai.agent] || data.ai.agent) + (data.ai.model ? '，模型：' + data.ai.model : '') + '（点击切换）';
+    const kCnt = Number(data.ai.knowledgeCount) || 0;
+    $('btn-ai').title = '后端：' + (AI_NAMES[data.ai.agent] || data.ai.agent) +
+      (data.ai.model ? '，模型：' + data.ai.model : '') +
+      (kCnt ? '，已绑 ' + kCnt + ' 个本地知识目录' : '') + '（点击设置）';
   }
   renderAiBar();
 
   let aiCfg = null;
+  let aiTab = 'model';
   let draftAgent = 'opencode';
   let draftModels = {};
+  let draftDirect = true;
+  let fsTimer = 0;
+
+  function renderDirList(stats, attr) {
+    if (!stats || !stats.length) return '<p class="ai-note">尚未添加目录（支持 Markdown、文本、代码、PDF）。</p>';
+    return '<div class="k-list">' + stats.map((st) => {
+      const badge = st.exists
+        ? '<span class="k-badge">' + st.fileCount + ' 份文件' + (st.pdfCount ? ' · ' + st.pdfCount + ' PDF' : '') + '</span>'
+        : '<span class="k-badge miss">目录不存在</span>';
+      return '<div class="k-item"><span class="k-path" title="' + esc(st.dir) + '">' + esc(st.dir) + '</span>' + badge +
+        '<button type="button" class="k-del" data-' + attr + '="' + esc(st.dir) + '">移除</button></div>';
+    }).join('') + '</div>';
+  }
+
+  function wireDirAutocomplete(inp, listEl) {
+    inp.addEventListener('input', () => {
+      clearTimeout(fsTimer);
+      const val = inp.value.trim();
+      if (!val) return;
+      fsTimer = setTimeout(async () => {
+        try {
+          const r = await fetch('/api/fs-dirs?q=' + encodeURIComponent(val), { cache: 'no-store' });
+          const j = await r.json();
+          if (Array.isArray(j.dirs)) listEl.innerHTML = j.dirs.map((d) => '<option value="' + esc(d) + '"></option>').join('');
+        } catch { /* 忽略 */ }
+      }, 150);
+    });
+  }
+
   function renderAiModal() {
     if (!aiCfg) return;
     const body = $('ai-modal-body');
+    const kCount = (aiCfg.knowledgeDirs || []).length;
+    const tabs =
+      '<div class="ai-tabs" role="tablist">' +
+        '<button type="button" role="tab" data-ai-tab="model" class="' + (aiTab === 'model' ? 'on' : '') + '">后端与模型</button>' +
+        '<button type="button" role="tab" data-ai-tab="knowledge" class="' + (aiTab === 'knowledge' ? 'on' : '') + '">本地知识库' + (kCount ? '（' + kCount + '）' : '') + '</button>' +
+      '</div>';
+
+    if (aiTab === 'knowledge') {
+      body.innerHTML = tabs +
+        '<div class="ai-form">' +
+          '<div class="ai-field">' +
+            '<span class="ai-label">全局参考知识目录（优先检索其中的 Markdown / 文本 / 代码 / PDF）</span>' +
+            renderDirList(aiCfg.knowledgeStats || [], 'kdel') +
+            '<form class="k-add" id="k-add-form">' +
+              '<input class="ai-inp" id="k-add-inp" type="text" list="fs-dir-list" placeholder="输入目录绝对路径，如 ~/notes 或 /home/..." autocomplete="off">' +
+              '<datalist id="fs-dir-list"></datalist>' +
+              '<button type="submit" class="btn sm primary" id="k-add-btn">添加</button>' +
+            '</form>' +
+          '</div>' +
+          '<div class="ai-foot">' +
+            '<button type="button" class="btn sm" id="k-refresh">刷新索引</button>' +
+            '<div class="ai-foot-r"><button type="button" class="btn sm" id="ai-cancel">完成</button></div>' +
+          '</div>' +
+        '</div>';
+      wireTabs(body);
+      const inp = $('k-add-inp');
+      wireDirAutocomplete(inp, $('fs-dir-list'));
+      $('k-add-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const dir = inp.value.trim();
+        if (!dir) return;
+        $('k-add-btn').disabled = true;
+        const next = (aiCfg.knowledgeDirs || []).concat([dir]);
+        await saveKnowledgeDirs(next);
+      });
+      body.querySelectorAll('[data-kdel]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = btn.dataset.kdel;
+          const next = (aiCfg.knowledgeDirs || []).filter((d) => d !== target);
+          await saveKnowledgeDirs(next);
+        });
+      });
+      $('k-refresh').addEventListener('click', async () => {
+        $('k-refresh').disabled = true;
+        try {
+          const r = await fetch('/api/knowledge/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          const j = await r.json();
+          if (r.ok) { aiCfg = j; renderAiModal(); say('本地知识库索引已刷新。'); }
+        } catch { say('刷新索引失败。'); }
+      });
+      $('ai-cancel').addEventListener('click', () => { $('ai-modal').hidden = true; });
+      return;
+    }
+
     const b = (aiCfg.backends && aiCfg.backends[draftAgent]) || { label: draftAgent, defaultModel: '', models: [] };
     const curVal = String(draftModels[draftAgent] ?? '');
     const list = Array.isArray(b.models) ? b.models : [];
@@ -389,27 +491,31 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     const envHints = [];
     if (aiCfg.envAgent) envHints.push('VIBE_LEARNING_AGENT=' + aiCfg.envAgent);
     if (aiCfg.envModel) envHints.push('VIBE_LEARNING_MODEL=' + aiCfg.envModel);
-    body.innerHTML =
+    body.innerHTML = tabs +
       '<form class="ai-form" id="ai-form">' +
         '<div class="ai-field"><span class="ai-label">后端</span><div class="ai-seg">' + segs + '</div></div>' +
         '<div class="ai-field"><label class="ai-label" for="ai-model-sel">模型</label>' +
           '<select class="ai-sel" id="ai-model-sel">' + opts + '</select>' +
           '<input class="ai-inp" id="ai-model-inp" type="text" value="' + esc(curVal) + '" placeholder="留空跟随默认，或手动输入模型名">' +
         '</div>' +
+        '<label class="ai-chk"><input type="checkbox" id="ai-direct"' + (draftDirect ? ' checked' : '') + '>直连流式加速（免冷启动、逐字输出，需工具时自动切回本机后端）</label>' +
         (envHints.length ? '<p class="ai-note">当前被环境变量覆盖：' + esc(envHints.join('，')) + '</p>' : '') +
         '<div class="ai-foot">' +
           '<button type="button" class="btn sm" id="ai-refresh">刷新列表</button>' +
           '<div class="ai-foot-r"><button type="button" class="btn sm" id="ai-cancel">取消</button><button type="submit" class="btn sm primary" id="ai-save">保存</button></div>' +
         '</div>' +
       '</form>';
+    wireTabs(body);
     const sel = $('ai-model-sel');
     const inp = $('ai-model-inp');
+    const dirChk = $('ai-direct');
     sel.value = curVal;
     sel.addEventListener('change', () => { draftModels[draftAgent] = sel.value; inp.value = sel.value; });
     inp.addEventListener('input', () => {
       draftModels[draftAgent] = inp.value.trim();
       sel.value = list.includes(draftModels[draftAgent]) ? draftModels[draftAgent] : '';
     });
+    dirChk.addEventListener('change', () => { draftDirect = dirChk.checked; });
     body.querySelectorAll('[data-ai-agent]').forEach((btn) => {
       btn.addEventListener('click', () => {
         draftModels[draftAgent] = inp.value.trim();
@@ -428,23 +534,46 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       saveBtn.disabled = true;
       const modelVal = inp.value.trim();
       try {
-        const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: draftAgent, model: modelVal }) });
+        const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: draftAgent, model: modelVal, directHttp: draftDirect }) });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'save');
         aiCfg = j;
-        data.ai = { agent: j.agent, model: j.effectiveModel };
+        data.ai = { agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
         renderAiBar();
         $('ai-modal').hidden = true;
-        say('已切换为 ' + aiLabel(data.ai) + '，下次提问生效。');
+        say('已保存：' + aiLabel(data.ai) + '，下次提问生效。');
       } catch {
         say('保存设置失败，请重试。');
         saveBtn.disabled = false;
       }
     });
   }
+  function wireTabs(body) {
+    body.querySelectorAll('[data-ai-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = $('ai-model-inp');
+        if (inp) draftModels[draftAgent] = inp.value.trim();
+        aiTab = btn.dataset.aiTab;
+        renderAiModal();
+      });
+    });
+  }
+  async function saveKnowledgeDirs(next) {
+    try {
+      const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ knowledgeDirs: next }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error('save');
+      aiCfg = j;
+      data.ai = { agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
+      renderAiBar();
+      renderAiModal();
+    } catch {
+      say('保存本地知识库目录失败。');
+    }
+  }
   async function openAiModal(refresh) {
     $('ai-modal').hidden = false;
-    if (!refresh) $('ai-modal-body').innerHTML = '<p class="ai-note">正在读取可用后端和模型…</p>';
+    if (!refresh) $('ai-modal-body').innerHTML = '<p class="ai-note">正在读取设置…</p>';
     try {
       const r = await fetch('/api/settings' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' });
       const j = await r.json();
@@ -453,6 +582,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       if (!refresh) {
         draftAgent = j.savedAgent || j.agent || 'opencode';
         draftModels = Object.assign({}, j.savedModels || {});
+        draftDirect = j.directHttp !== false;
       }
       renderAiModal();
     } catch {

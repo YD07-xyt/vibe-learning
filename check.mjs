@@ -40,6 +40,7 @@ const fixture = {
   id: 'zz-check', at: '9999-01-01T00:00:00Z', q: '（排版检查用的样例：11 种图）',
   marks: [{ start: 0, end: 5, text: '一句话回答' }],
   qmarks: [{ start: 1, end: 5, text: '排版检查' }],
+  refs: [{ path: '/demo/notes/guide.md', rel: 'guide.md', name: 'guide.md', heading: '核心概念', scope: 'project', ext: '.md' }],
   blocks: [
     { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
@@ -93,7 +94,10 @@ window.__VL_AI = (() => {
   const st = {
     agent: 'opencode',
     savedAgent: 'opencode',
+    directHttp: true,
     savedModels: { opencode: 'demo/model-a', dsh: '', claude: '' },
+    knowledgeDirs: ['/demo/global-kb'],
+    topicKnowledgeDirs: [],
     envAgent: '',
     envModel: '',
     backends: {
@@ -102,10 +106,27 @@ window.__VL_AI = (() => {
       claude: { label: 'Claude Code', installed: true, defaultModel: 'opus', models: ['opus', 'sonnet', 'haiku'] },
     },
   };
-  const snap = () => ({ ...st, model: st.savedModels[st.agent] || '', effectiveModel: st.savedModels[st.agent] || st.backends[st.agent].defaultModel });
+  const mkStats = (dirs) => dirs.map((d) => ({ dir: d, exists: true, fileCount: 3, pdfCount: 1 }));
+  const snap = () => ({
+    ...st,
+    model: st.savedModels[st.agent] || '',
+    effectiveModel: st.savedModels[st.agent] || st.backends[st.agent].defaultModel,
+    knowledgeStats: mkStats(st.knowledgeDirs),
+    topicKnowledgeStats: mkStats(st.topicKnowledgeDirs),
+  });
   return {
     get: () => snap(),
-    set: (p) => { if (p && p.agent) st.agent = st.savedAgent = p.agent; if (p && p.model !== undefined) st.savedModels[st.agent] = p.model; return snap(); },
+    set: (p) => {
+      if (p && p.agent) st.agent = st.savedAgent = p.agent;
+      if (p && p.model !== undefined) st.savedModels[st.agent] = p.model;
+      if (p && p.directHttp !== undefined) st.directHttp = !!p.directHttp;
+      if (p && Array.isArray(p.knowledgeDirs)) st.knowledgeDirs = p.knowledgeDirs.slice();
+      return snap();
+    },
+    setTopicKnowledge: (dirs) => {
+      st.topicKnowledgeDirs = Array.isArray(dirs) ? dirs.slice() : [];
+      return { knowledgeDirs: st.topicKnowledgeDirs, stats: mkStats(st.topicKnowledgeDirs) };
+    },
   };
 })();
 window.__VL_ERRORS = [];
@@ -715,7 +736,28 @@ const runner = `<script>
       if (!aiBtn || !aiBtn.textContent.includes('dsh') || !aiBtn.textContent.includes('deepseek-flash')) {
         out.push({ where: '后端与模型', kind: '保存后顶栏按钮没更新为新后端和模型', detail: aiBtn ? aiBtn.textContent : '' });
       }
-      checkStream('切换后端与模型以后');
+      if (!document.querySelector('#qa-zz-check .ref-chip[data-kfile="/demo/notes/guide.md"]')) {
+        out.push({ where: '本地知识库', kind: '回答下方的本地参考来源标签没画出来', detail: '' });
+      }
+      // 切到本地知识库标签页，添加一个项目专属目录
+      aiBtn.click();
+    },
+    () => {
+      const kTab = document.querySelector('#modal-body [data-ai-tab="knowledge"]');
+      if (!kTab) { out.push({ where: '本地知识库', kind: '设置弹窗里没有本地知识库标签页', detail: '' }); return; }
+      kTab.click();
+      const inp = document.getElementById('tk-add-inp');
+      if (!inp) { out.push({ where: '本地知识库', kind: '切到本地知识库后没有项目目录输入框', detail: '' }); return; }
+      inp.value = '/demo/project-kb';
+      document.getElementById('tk-add-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    },
+    () => {
+      const txt = document.getElementById('modal-body').textContent || '';
+      if (!txt.includes('/demo/project-kb') || !txt.includes('/demo/global-kb')) {
+        out.push({ where: '本地知识库', kind: '添加项目知识目录后列表里没显示', detail: txt.slice(0, 120) });
+      }
+      document.getElementById('ai-cancel').click();
+      checkStream('设置本地知识库以后');
     },
   ];
   let i = 0;
@@ -743,7 +785,7 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=25000', '--dump-dom', 'file://' + file],
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=30000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);

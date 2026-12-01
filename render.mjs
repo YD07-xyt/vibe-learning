@@ -94,6 +94,7 @@ export function checkTopic(dir) {
   need(str(topic.learner), '缺 learner：学习者是谁、会什么、为什么学');
   if (!str(topic.scope)) warnings.push('没有 scope：这次想弄懂什么，一句话');
   if (topic.sources != null) need(Array.isArray(topic.sources) && topic.sources.every((s) => str(s?.path) || str(s?.url)), 'sources 每一项要有 path 或 url');
+  if (topic.knowledgeDirs != null) need(Array.isArray(topic.knowledgeDirs) && topic.knowledgeDirs.every((d) => str(d)), 'knowledgeDirs 每一项要是目录路径');
   if (!str(topic.brief)) warnings.push('没有 brief（底稿）：网页上的 AI 只能靠自己的知识和现查');
   if (!topic.course && (!Array.isArray(topic.starters) || !topic.starters.length)) warnings.push('没有 starters：2 到 4 个可以从这里问起的问题');
 
