@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
 
@@ -141,6 +141,8 @@ async function handle(req, res) {
   }
   if (parts[0] === 'api') {
     if (req.method === 'GET' && parts[1] === 'home') return json(res, 200, homeData());
+    if (req.method === 'GET' && parts[1] === 'settings') return json(res, 200, getSettingsPayload(url.searchParams.get('refresh') === '1'));
+    if (req.method === 'PUT' && parts[1] === 'settings') return updateSettings(req, res);
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
     if (req.method === 'DELETE' && parts[1] === 'project') return deleteTopic(res, url.searchParams.get('slug'));
     return json(res, 404, { error: 'not_found' });
@@ -220,8 +222,8 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：学过的项目、收进来的思维模型
-const homeData = () => ({ topics: listTopics(ROOT), models: listModels(ROOT), page: codeRev() });
+// 首页：学过的项目、收进来的思维模型、当前 AI 后端与模型
+const homeData = () => ({ topics: listTopics(ROOT), models: listModels(ROOT), page: codeRev(), ai: aiSummary() });
 // course：打开的是哪门课的页（没有就是首页）
 function homePage(course) {
   return fs.readFileSync(path.join(HERE, 'home.html'), 'utf8').replace('__HOME_JSON__', () => embed({ ...homeData(), ...(course ? { course } : {}) }));
@@ -428,7 +430,7 @@ function sendVideo(req, res, dir) {
 function rev(dir) {
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   const files = listFiles(dir);
-  const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {} };
+  const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), ai: aiSummary(), docs: {} };
   for (const col of COLS) {
     let names = [];
     try { names = fs.readdirSync(path.join(dir, 'data', col)); } catch { continue; }
@@ -484,7 +486,7 @@ const CLAUDE_TOOLS = {
 const READ_ANYWHERE = 'Read,Grep,Glob';
 const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 AI 助手里说「让 Vibe Learning 能读我电脑上的文件」。';
 // 数据目录下的 settings.json：
-//   { "agent": "opencode"|"dsh"|"claude", "model": "...", "readAnywhere": true }
+//   { "agent": "opencode"|"dsh"|"claude", "model": "...", "models": { "opencode": "...", "dsh": "...", "claude": "..." }, "readAnywhere": true }
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
   return s && typeof s === 'object' ? s : {};
@@ -493,25 +495,267 @@ function agentKind() {
   const v = String(process.env.VIBE_LEARNING_AGENT || settings().agent || 'opencode').trim().toLowerCase();
   return VALID_AGENTS.has(v) ? v : 'opencode';
 }
-function configuredModel() {
-  return String(process.env.VIBE_LEARNING_MODEL || settings().model || '').trim();
+function savedModelFor(kind, s = settings()) {
+  if (s?.models && typeof s.models === 'object' && Object.prototype.hasOwnProperty.call(s.models, kind)) {
+    return String(s.models[kind] ?? '').trim();
+  }
+  const savedAgent = String(s?.agent || 'opencode').trim().toLowerCase();
+  return savedAgent === kind ? String(s?.model ?? '').trim() : '';
 }
-// OpenCode 用户常在 TUI 里选模型（记在 state/opencode/model.json），不一定写进 opencode.json；
-// 未显式指定模型且 opencode.json 未设默认模型时，回退到 TUI 最近使用的模型，避免落到免费限额模型。
-function openCodeFallbackModel() {
+function configuredModel(kind = agentKind()) {
+  if (process.env.VIBE_LEARNING_MODEL) return String(process.env.VIBE_LEARNING_MODEL).trim();
+  return savedModelFor(kind);
+}
+function openCodeConfigModel() {
   const cfgDir = process.env.XDG_CONFIG_HOME
     ? path.join(process.env.XDG_CONFIG_HOME, 'opencode')
     : path.join(os.homedir(), '.config', 'opencode');
   for (const name of ['opencode.json', 'opencode.jsonc']) {
     const cfg = readJson(path.join(cfgDir, name));
-    if (typeof cfg?.model === 'string' && cfg.model.trim()) return '';
+    if (typeof cfg?.model === 'string' && cfg.model.trim()) return cfg.model.trim();
   }
+  return '';
+}
+function openCodeRecentModels() {
   const stateDir = process.env.XDG_STATE_HOME
     ? path.join(process.env.XDG_STATE_HOME, 'opencode')
     : path.join(os.homedir(), '.local', 'state', 'opencode');
   const st = readJson(path.join(stateDir, 'model.json'));
-  const first = Array.isArray(st?.recent) ? st.recent.find((m) => m?.providerID && m?.modelID) : null;
-  return first ? `${first.providerID}/${first.modelID}` : '';
+  if (!Array.isArray(st?.recent)) return [];
+  return st.recent.filter((m) => m?.providerID && m?.modelID).map((m) => `${m.providerID}/${m.modelID}`);
+}
+// OpenCode 用户常在 TUI 里选模型（记在 state/opencode/model.json），不一定写进 opencode.json；
+// 未显式指定模型且 opencode.json 未设默认模型时，回退到 TUI 最近使用的模型，避免落到免费限额模型。
+function openCodeFallbackModel() {
+  if (openCodeConfigModel()) return '';
+  return openCodeRecentModels()[0] || '';
+}
+function dshHomeDir() {
+  return process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+}
+function readText(f) {
+  try { return fs.readFileSync(f, 'utf8'); } catch { return ''; }
+}
+function unquoteYaml(v) {
+  const s = String(v ?? '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+  return s;
+}
+function extractYamlPatchBlock(yaml, id) {
+  const lines = String(yaml || '').split(/\r?\n/);
+  const re = new RegExp(`^-\\s+id:\\s*['"]?${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?\\s*$`);
+  const start = lines.findIndex((l) => re.test(l));
+  if (start < 0) return '';
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^-\s/.test(lines[i])) { end = i; break; }
+  }
+  return lines.slice(start, end).join('\n').trimEnd();
+}
+function parseDshDefaultModel(yaml) {
+  const block = extractYamlPatchBlock(yaml, 'agent-default-model');
+  if (!block) return '';
+  const pm = block.match(/^\s+provider:\s*(.+)$/m);
+  const mm = block.match(/^\s+model:\s*(.+)$/m);
+  const prov = pm ? unquoteYaml(pm[1]) : '';
+  const mod = mm ? unquoteYaml(mm[1]) : '';
+  return prov && mod ? `${prov}/${mod}` : mod;
+}
+function parseDshProviderModels(yaml) {
+  const block = extractYamlPatchBlock(yaml, 'llm-pi-ai');
+  if (!block) return [];
+  const lines = block.split(/\r?\n/);
+  const out = [];
+  let provIndent = -1;
+  let keyIndent = -1;
+  let curProv = '';
+  let inModels = false;
+  let modelsIndent = -1;
+  for (const line of lines) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (provIndent < 0) {
+      if (/^\s+providers:\s*$/.test(line)) provIndent = indent;
+      continue;
+    }
+    if (indent <= provIndent) break;
+    if (keyIndent < 0 || indent === keyIndent) {
+      const m = line.match(/^\s+([^:\s][^:]*?):\s*$/);
+      if (m) {
+        keyIndent = indent;
+        curProv = unquoteYaml(m[1]);
+        inModels = false;
+        modelsIndent = -1;
+      }
+      continue;
+    }
+    if (!curProv) continue;
+    if (/^\s+models:\s*$/.test(line)) {
+      inModels = true;
+      modelsIndent = indent;
+      continue;
+    }
+    if (inModels) {
+      if (indent <= modelsIndent) { inModels = false; continue; }
+      const m = line.match(/^\s*-\s+id:\s*(.+)$/);
+      if (m) {
+        const id = unquoteYaml(m[1]);
+        if (id) out.push(`${curProv}/${id}`);
+      }
+    }
+  }
+  return out;
+}
+function dshDefaultModel() {
+  const home = dshHomeDir();
+  return (
+    parseDshDefaultModel(readText(path.join(home, 'profiles', 'headless', 'cordis.patch.yml'))) ||
+    parseDshDefaultModel(readText(path.join(home, 'profiles', 'web', 'cordis.patch.yml'))) ||
+    'deepseek-official/deepseek-flash'
+  );
+}
+function effectiveModel(kind = agentKind()) {
+  const explicit = configuredModel(kind);
+  if (explicit) return explicit;
+  if (kind === 'opencode') return openCodeConfigModel() || openCodeRecentModels()[0] || '';
+  if (kind === 'dsh') return dshDefaultModel();
+  return CLAUDE_MODEL;
+}
+function aiSummary() {
+  const agent = agentKind();
+  return { agent, model: effectiveModel(agent) };
+}
+function hasCli(bin, env) {
+  if (bin.includes(path.sep)) {
+    try { fs.accessSync(bin, fs.constants.X_OK); return true; } catch { return false; }
+  }
+  for (const dir of String(env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    try { fs.accessSync(path.join(dir, bin), fs.constants.X_OK); return true; } catch { /* 下一个 */ }
+  }
+  return false;
+}
+let modelCache = { at: 0, opencode: null, dsh: null };
+function discoverOpenCodeModels(env, refresh) {
+  const now = Date.now();
+  if (!refresh && modelCache.opencode && now - modelCache.at < 60_000) return modelCache.opencode;
+  const bin = process.env.VIBE_LEARNING_OPENCODE_BIN || 'opencode';
+  const listed = [];
+  if (hasCli(bin, env)) {
+    try {
+      const raw = execFileSync(bin, ['models'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+      for (const l of raw.split(/\r?\n/)) {
+        const t = l.trim();
+        if (t && !t.startsWith('#') && t.includes('/')) listed.push(t);
+      }
+    } catch { /* 读取失败时退回最近使用列表 */ }
+  }
+  const seen = new Set();
+  const out = [];
+  const listedSet = new Set(listed);
+  for (const m of openCodeRecentModels()) {
+    if ((!listedSet.size || listedSet.has(m)) && !seen.has(m)) { seen.add(m); out.push(m); }
+  }
+  for (const m of listed) {
+    if (!seen.has(m)) { seen.add(m); out.push(m); }
+  }
+  modelCache.opencode = out;
+  modelCache.at = now;
+  return out;
+}
+function discoverDshModels(refresh) {
+  const now = Date.now();
+  if (!refresh && modelCache.dsh && now - modelCache.at < 60_000) return modelCache.dsh;
+  const home = dshHomeDir();
+  const headlessYml = readText(path.join(home, 'profiles', 'headless', 'cordis.patch.yml'));
+  const webYml = readText(path.join(home, 'profiles', 'web', 'cordis.patch.yml'));
+  const def = parseDshDefaultModel(headlessYml) || parseDshDefaultModel(webYml);
+  const candidates = [
+    ...(def ? [def] : []),
+    'deepseek-account/deepseek-flash',
+    'deepseek-account/deepseek-v4-pro',
+    'deepseek-official/deepseek-flash',
+    'deepseek-official/deepseek-v4-pro',
+    ...parseDshProviderModels(headlessYml),
+    ...parseDshProviderModels(webYml),
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const m of candidates) {
+    if (m && !seen.has(m)) { seen.add(m); out.push(m); }
+  }
+  modelCache.dsh = out;
+  modelCache.at = now;
+  return out;
+}
+function getSettingsPayload(refresh = false) {
+  const s = settings();
+  const env = childEnv(ROOT);
+  const agent = agentKind();
+  const opencodeBin = process.env.VIBE_LEARNING_OPENCODE_BIN || 'opencode';
+  const dshBin = process.env.VIBE_LEARNING_DSH_BIN || 'dsh';
+  const claudeBin = process.env.VIBE_LEARNING_CLAUDE_BIN || 'claude';
+  const ocModels = discoverOpenCodeModels(env, refresh);
+  const dshModels = discoverDshModels(refresh);
+  const claudeModels = ['opus', 'sonnet', 'haiku'];
+  const savedModels = {
+    opencode: savedModelFor('opencode', s),
+    dsh: savedModelFor('dsh', s),
+    claude: savedModelFor('claude', s),
+  };
+  return {
+    agent,
+    model: configuredModel(agent),
+    effectiveModel: effectiveModel(agent),
+    savedAgent: VALID_AGENTS.has(String(s.agent || '').trim().toLowerCase()) ? String(s.agent).trim().toLowerCase() : 'opencode',
+    savedModels,
+    envAgent: String(process.env.VIBE_LEARNING_AGENT || '').trim().toLowerCase(),
+    envModel: String(process.env.VIBE_LEARNING_MODEL || '').trim(),
+    backends: {
+      opencode: {
+        label: 'OpenCode',
+        installed: hasCli(opencodeBin, env),
+        defaultModel: openCodeConfigModel() || openCodeRecentModels()[0] || '',
+        models: ocModels,
+      },
+      dsh: {
+        label: 'dsh',
+        installed: hasCli(dshBin, env),
+        defaultModel: dshDefaultModel(),
+        models: dshModels,
+      },
+      claude: {
+        label: 'Claude Code',
+        installed: hasCli(claudeBin, env),
+        defaultModel: CLAUDE_MODEL,
+        models: claudeModels,
+      },
+    },
+  };
+}
+async function updateSettings(req, res) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const s = settings();
+  let nextAgent = String(s.agent || 'opencode').trim().toLowerCase();
+  if (!VALID_AGENTS.has(nextAgent)) nextAgent = 'opencode';
+  if (body.agent !== undefined) {
+    const a = String(body.agent ?? '').trim().toLowerCase();
+    if (!VALID_AGENTS.has(a)) return json(res, 400, { error: 'agent' });
+    nextAgent = a;
+  }
+  s.agent = nextAgent;
+  const nextModels = s.models && typeof s.models === 'object' ? { ...s.models } : {};
+  if (body.model !== undefined) {
+    const m = String(body.model ?? '').trim();
+    if (m.length > 200 || /[\r\n]/.test(m)) return json(res, 400, { error: 'model' });
+    nextModels[nextAgent] = m;
+    s.model = m;
+  } else {
+    s.model = savedModelFor(nextAgent, { ...s, models: nextModels });
+  }
+  s.models = nextModels;
+  writeJson(path.join(ROOT, 'settings.json'), s);
+  return json(res, 200, getSettingsPayload(false));
 }
 // 从桌面快捷方式启动时 PATH 往往不包含用户级 bin 目录，补齐常见位置；同时把 PWD 同步到子进程 cwd
 function childEnv(cwd, stripKeys = []) {
@@ -623,7 +867,7 @@ function startOpenCode({ prompt, cwd, tools, onDelta = () => {}, onStatus = () =
   const wide = (tools === 'learn' || tools === 'research') && settings().readAnywhere === true;
   const agentId = ensureOpenCodeAgent(cwd, tools, wide);
   const bin = process.env.VIBE_LEARNING_OPENCODE_BIN || 'opencode';
-  const model = configuredModel() || openCodeFallbackModel();
+  const model = configuredModel('opencode') || openCodeFallbackModel();
   const args = ['run', '--standalone', '--format', 'json', '--agent', agentId, '--auto'];
   if (model) args.push('--model', model);
   const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -670,13 +914,44 @@ function startOpenCode({ prompt, cwd, tools, onDelta = () => {}, onStatus = () =
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
 }
 
+function buildDshPatch(modelSpec) {
+  const home = dshHomeDir();
+  const headlessYml = readText(path.join(home, 'profiles', 'headless', 'cordis.patch.yml'));
+  const webYml = readText(path.join(home, 'profiles', 'web', 'cordis.patch.yml'));
+  const parts = [
+    '- id: credentials\n  disabled: false',
+    '- id: authorization\n  disabled: false',
+    '- id: deepseek-account\n  disabled: false',
+  ];
+  // 如果 headless profile 没配自定义 llm-pi-ai provider，继承 web profile 的 provider 配置
+  if (!extractYamlPatchBlock(headlessYml, 'llm-pi-ai')) {
+    const webProviders = extractYamlPatchBlock(webYml, 'llm-pi-ai');
+    if (webProviders) parts.push(webProviders);
+  }
+  const target = String(modelSpec || '').trim() || dshDefaultModel();
+  if (target) {
+    const slash = target.indexOf('/');
+    if (slash > 0) {
+      const prov = target.slice(0, slash);
+      const mod = target.slice(slash + 1);
+      parts.push(`- id: agent-default-model\n  config:\n    provider: ${JSON.stringify(prov)}\n    model: ${JSON.stringify(mod)}`);
+    } else {
+      parts.push(`- id: agent-default-model\n  config:\n    model: ${JSON.stringify(target)}`);
+    }
+  }
+  const file = path.join(os.tmpdir(), `vl-dsh-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.yml`);
+  fs.writeFileSync(file, parts.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+  return { file, model: target || 'dsh' };
+}
+
 function startDsh({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const env = childEnv(cwd);
   const wide = (tools === 'learn' || tools === 'research') && settings().readAnywhere === true;
   const bin = process.env.VIBE_LEARNING_DSH_BIN || 'dsh';
   const permMode = tools === 'learn' ? 'workspace-write' : 'read-only';
   const extraDirs = tools === 'learn' ? sourceDirs(cwd).flatMap((d) => ['--add-dir', d]) : [];
-  const args = ['--profile', 'headless', '--json', '--permission-mode', permMode, '--approval-policy', 'never', ...extraDirs, '-'];
+  const patch = buildDshPatch(configuredModel('dsh'));
+  const args = ['--profile', 'headless', '--patch', patch.file, '--json', '--permission-mode', permMode, '--approval-policy', 'never', ...extraDirs, '-'];
   const fullPrompt = SYSTEM + (tools !== 'none' && !wide ? NARROW : '') + '\n\n' + prompt;
   const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '';
@@ -684,8 +959,14 @@ function startDsh({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
   let settle;
   const done = new Promise((r) => { settle = r; });
   let over = false;
+  let patchCleaned = false;
+  const cleanupPatch = () => {
+    if (patchCleaned) return;
+    patchCleaned = true;
+    try { fs.unlinkSync(patch.file); } catch { /* 已删 */ }
+  };
   const finish = (o) => { if (!over) { over = true; settle(o); } };
-  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  child.on('error', (e) => { cleanupPatch(); finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }); });
   child.stdin.on('error', () => {});
   child.stdin.end(fullPrompt);
   child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
@@ -704,7 +985,7 @@ function startDsh({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
         finish({ error: errorCode(msg), message: String(msg).slice(0, 400), text: o.text || text });
       } else {
         const finalText = typeof o.text === 'string' && o.text ? o.text : text;
-        finish({ text: finalText, model: configuredModel() || 'dsh' });
+        finish({ text: finalText, model: patch.model });
       }
     } else if (o.type === 'error') {
       const msg = o.message || o.code || 'dsh error';
@@ -712,9 +993,10 @@ function startDsh({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
     }
   });
   child.on('close', (code) => {
+    cleanupPatch();
     if (over) return;
     if (stderr.trim()) console.error(new Date().toISOString(), 'dsh headless：', stderr.trim().slice(-800));
-    finish(text ? { text, model: configuredModel() || 'dsh' } : { error: errorCode(stderr), message: stderr.trim().slice(-400) || `dsh exited (${code})`, text });
+    finish(text ? { text, model: patch.model } : { error: errorCode(stderr), message: stderr.trim().slice(-400) || `dsh exited (${code})`, text });
   });
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
 }
@@ -723,7 +1005,7 @@ function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => 
   const env = childEnv(cwd, SESSION_ENV);
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
-  const model = configuredModel() || CLAUDE_MODEL;
+  const model = configuredModel('claude') || CLAUDE_MODEL;
   const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
   const child = spawn(process.env.VIBE_LEARNING_CLAUDE_BIN || 'claude', [
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,

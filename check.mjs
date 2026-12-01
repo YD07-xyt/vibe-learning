@@ -89,6 +89,25 @@ const KINDS = ['draw', 'steps', 'tree', 'web', 'flow', 'compare', 'cause', 'anal
 
 const probe = `<script>
 window.__VL_DATA = ${JSON.stringify(DATA).replace(/</g, '\\u003c')};
+window.__VL_AI = (() => {
+  const st = {
+    agent: 'opencode',
+    savedAgent: 'opencode',
+    savedModels: { opencode: 'demo/model-a', dsh: '', claude: '' },
+    envAgent: '',
+    envModel: '',
+    backends: {
+      opencode: { label: 'OpenCode', installed: true, defaultModel: 'demo/model-a', models: ['demo/model-a', 'demo/model-b'] },
+      dsh: { label: 'dsh', installed: true, defaultModel: 'deepseek-account/deepseek-flash', models: ['deepseek-account/deepseek-flash', 'deepseek-account/deepseek-v4-pro'] },
+      claude: { label: 'Claude Code', installed: true, defaultModel: 'opus', models: ['opus', 'sonnet', 'haiku'] },
+    },
+  };
+  const snap = () => ({ ...st, model: st.savedModels[st.agent] || '', effectiveModel: st.savedModels[st.agent] || st.backends[st.agent].defaultModel });
+  return {
+    get: () => snap(),
+    set: (p) => { if (p && p.agent) st.agent = st.savedAgent = p.agent; if (p && p.model !== undefined) st.savedModels[st.agent] = p.model; return snap(); },
+  };
+})();
 window.__VL_ERRORS = [];
 window.__VL_COURSE = ${JSON.stringify(!!readJson(path.join(dir, 'topic.json'))?.course)};
 window.__VL_PARTS = ${JSON.stringify([...new Set(qas.filter((q) => q.lesson && typeof q.lesson === 'object').sort((x, y) => String(x.at).localeCompare(String(y.at))).map((q) => q.lesson.part))])};
@@ -668,6 +687,35 @@ const runner = `<script>
       if (document.querySelector('#rail .card[data-t="zz-t1"], #stream .toc .toc-i[data-go="zz-t1"], #main .cm[data-t="zz-t1"]')) out.push({ where: '删除备注', kind: '点两下「删除」，卡片、目录里的那一页或原文的划线还在', detail: '' });
       if (!document.querySelector('#main .qa[data-qa="zz-check"]')) out.push({ where: '删除备注', kind: '删了备注，原来的回答也不见了', detail: '' });
       checkStream('删除备注以后');
+      // 后端与模型选择：顶栏按钮可见，点开能切后端、选模型并保存生效
+      const aiBtn = document.getElementById('btn-ai');
+      if (!aiBtn || aiBtn.hidden || !aiBtn.textContent.includes('OpenCode')) {
+        out.push({ where: '后端与模型', kind: '顶栏没显示当前后端与模型按钮', detail: aiBtn ? aiBtn.textContent : '' });
+        return;
+      }
+      aiBtn.click();
+    },
+    () => {
+      if (document.getElementById('modal').hidden) { out.push({ where: '后端与模型', kind: '点顶栏按钮没打开切换弹窗', detail: '' }); return; }
+      const dshBtn = document.querySelector('#modal-body [data-ai-agent="dsh"]');
+      if (!dshBtn) { out.push({ where: '后端与模型', kind: '弹窗里没有 dsh 后端按钮', detail: '' }); return; }
+      dshBtn.click();
+      const sel = document.getElementById('ai-model-sel');
+      if (!sel || ![...sel.options].some((o) => o.value === 'deepseek-account/deepseek-flash')) {
+        out.push({ where: '后端与模型', kind: '切换到 dsh 后没列出对应模型', detail: '' });
+        return;
+      }
+      sel.value = 'deepseek-account/deepseek-flash';
+      sel.dispatchEvent(new Event('change'));
+      document.getElementById('ai-save').click();
+    },
+    () => {
+      if (!document.getElementById('modal').hidden) out.push({ where: '后端与模型', kind: '保存后弹窗没关闭', detail: '' });
+      const aiBtn = document.getElementById('btn-ai');
+      if (!aiBtn || !aiBtn.textContent.includes('dsh') || !aiBtn.textContent.includes('deepseek-flash')) {
+        out.push({ where: '后端与模型', kind: '保存后顶栏按钮没更新为新后端和模型', detail: aiBtn ? aiBtn.textContent : '' });
+      }
+      checkStream('切换后端与模型以后');
     },
   ];
   let i = 0;
@@ -695,7 +743,7 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', 'file://' + file],
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=25000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);

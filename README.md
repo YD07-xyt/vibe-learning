@@ -1,5 +1,10 @@
 # Vibe Learning
 
+增加了对opencode,dsh的支持
+
+
+
+
 想学什么，写一句话。AI 回答你的时候，会一边讲一边把背后的道理画成一张图：有哪几样东西、它们怎么连、背后是哪条规律。看懂了图，你就能自己往下推。
 
 它在你自己的电脑上运行（支持 **Linux** 和 **macOS**），默认使用 **OpenCode**，同时支持 **dsh**（DeepSeek Harness）和 **Claude Code**。
@@ -58,20 +63,9 @@ node ~/.agents/skills/vibe-learning/setup.mjs
 
 ## 切换后端与模型
 
-默认后端是 **OpenCode**（如果未指定模型且 `~/.config/opencode/opencode.json` 未设置 `model`，会自动回退到 OpenCode TUI 最近使用的模型）。
-
-可以在 `~/.vibe-learning/settings.json` 中切换后端或模型（下次提问立即生效）：
-
-```json
-{
-  "agent": "opencode",
-  "model": ""
-}
-```
-
-- `agent`：`"opencode"`（默认）| `"dsh"` | `"claude"`，也可通过环境变量 `VIBE_LEARNING_AGENT` 临时指定。
-- `model`：留空则使用后端默认模型（OpenCode 为 `provider/model`，Claude Code 默认 `opus`），也可通过 `VIBE_LEARNING_MODEL` 临时指定。
-- **使用 `dsh` 时注意**：`dsh --profile headless` 默认禁用托管凭据存储（只读环境变量 / `~/.dsh/.env`）。如需复用已保存凭据，请在 `~/.dsh/profiles/headless/cordis.patch.yml` 中启用 `credentials`、`authorization`、`deepseek-account`。
+- **网页里直接切换（推荐）**：点首页输入框下方或学习页顶栏的后端/模型按钮（如 `OpenCode · ...`），即可切换 **OpenCode / dsh / Claude Code**，从自动发现的列表里选模型或手动输入模型名，点「保存」后下次提问立即生效（按后端分别记住已选模型）。
+- **配置文件 / 环境变量**：网页保存的结果写在 `~/.vibe-learning/settings.json` 中（`agent`、`model`、`models`），也可直接编辑或通过 `VIBE_LEARNING_AGENT` / `VIBE_LEARNING_MODEL` 临时覆盖。
+- **默认值说明**：OpenCode 未指定模型且 `~/.config/opencode/opencode.json` 未设 `model` 时自动回退到 TUI 最近使用的模型；`dsh` 会自动通过临时 `--patch` 复用本地凭据及 `web` profile 中配置的自定义 provider，并在所选模型上覆盖 `agent-default-model`。
 
 ## 要知道的
 

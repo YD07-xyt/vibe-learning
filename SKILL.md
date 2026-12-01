@@ -43,9 +43,9 @@ curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: ht
 
 ## 切换后端或模型
 
-网页提问默认走 **OpenCode**（如果未显式指定模型且 `~/.config/opencode/opencode.json` 未设 `model`，会自动回退到 OpenCode 最近使用的模型）。
+可以直接在网页里切换：点首页输入框下方或学习页顶栏的后端/模型按钮，选择 **OpenCode** / **dsh** / **Claude Code** 以及对应模型（支持下拉选择或手动输入，按后端分别记住），点保存后下一次提问立即生效，不用重启服务。
 
-可以在 `~/.vibe-learning/settings.json` 里切换后端或指定模型（下一次提问生效，不用重启服务）：
+也可以直接改 `~/.vibe-learning/settings.json`（或用环境变量 `VIBE_LEARNING_AGENT` / `VIBE_LEARNING_MODEL` 临时覆盖）：
 
 ```json
 {
@@ -54,8 +54,8 @@ curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: ht
 }
 ```
 
-- `agent` 可选 `"opencode"`（默认）、`"dsh"`、`"claude"`，也可用环境变量 `VIBE_LEARNING_AGENT` 临时覆盖。
-- `model` 留空则使用后端默认模型（OpenCode 格式为 `provider/model`，Claude Code 默认为 `opus`），也可用环境变量 `VIBE_LEARNING_MODEL` 临时覆盖。
+- `agent` 可选 `"opencode"`（默认）、`"dsh"`、`"claude"`。
+- `model` 留空则跟随各后端默认模型（OpenCode 格式为 `provider/model`，dsh 格式为 `provider/model`，Claude Code 默认为 `opus`）。
 
 ## 更新
 

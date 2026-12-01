@@ -536,12 +536,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--rule); }
 .modal-body { padding: 16px 20px 24px; overflow: auto; }
 .modal-body pre.raw { white-space: pre-wrap; font: 13px/1.6 var(--f-mono); margin: 0; }
+.btn.ai-btn { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 13px; }
+.btn.ai-btn:hover { color: var(--ink); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(.95); }
+.ai-form { display: flex; flex-direction: column; gap: 16px; }
+.ai-field { display: flex; flex-direction: column; gap: 6px; }
+.ai-label { font-size: 13px; color: var(--ink-2); font-weight: 500; }
+.ai-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-seg button { flex: 1 1 110px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink-2); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.ai-seg button:hover { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 40%, var(--rule)); }
+.ai-seg button.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.ai-seg button.miss { opacity: .65; }
+.ai-seg small { font-size: 11px; color: var(--ink-3); font-weight: 400; }
+.ai-sel, .ai-inp { width: 100%; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); color: var(--ink); padding: 8px 10px; font: inherit; font-size: 14px; }
+.ai-sel:focus, .ai-inp:focus { outline: none; border-color: var(--accent); }
+.ai-note { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.ai-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; }
+.ai-foot-r { display: flex; gap: 8px; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: 8px; font-size: 13px; z-index: 70; max-width: calc(100% - 32px); }
 
 @media (max-width: 720px) {
   .grid { padding-left: 14px; padding-right: 14px; }
   .a { padding: 16px; }
   .q { font-size: 18px; }
+  .btn.ai-btn { max-width: 115px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -556,6 +575,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <nav class="parts-nav" id="parts-nav" aria-label="这一集分几段" hidden><button type="button" data-part="pre">预习</button><button type="button" data-part="learn">学</button><button type="button" data-part="review">复习</button></nav>
     <button type="button" class="btn" id="btn-video" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
+    <button type="button" class="btn ai-btn" id="btn-ai" title="切换后端与模型" hidden></button>
     <button type="button" class="btn" id="btn-map" title="所有页和问题画成一张地图">地图</button>
   </header>
 
@@ -2165,6 +2185,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   });
   $('ask-input').addEventListener('input', autosize);
   $('btn-stop').addEventListener('click', () => { if (S.pending) S.pending.ctl.abort(); });
+  $('btn-ai').addEventListener('click', () => openAiSettings(false));
   $('btn-map').addEventListener('click', openMap);
   // 返回：开着地图就先关上地图；不然退回上一步
   $('btn-back').addEventListener('click', goBack);
@@ -2187,11 +2208,144 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   show({});
   renderComposer();
 
+  const AI_NAMES = { opencode: 'OpenCode', dsh: 'dsh', claude: 'Claude Code' };
+  const aiLabel = (ai) => {
+    const a = AI_NAMES[ai && ai.agent] || (ai && ai.agent) || 'AI';
+    const m = String((ai && ai.model) || '');
+    const shortM = m.includes('/') ? m.slice(m.indexOf('/') + 1) : m;
+    return shortM ? a + ' · ' + shortM : a;
+  };
+  function renderAiBtn(ai) {
+    const btn = $('btn-ai');
+    if (!ai) { btn.hidden = true; return; }
+    S.ai = ai;
+    btn.hidden = false;
+    btn.textContent = aiLabel(ai);
+    btn.title = '后端：' + (AI_NAMES[ai.agent] || ai.agent) + (ai.model ? '，模型：' + ai.model : '') + '（点击切换）';
+  }
+  async function fetchAiSettings(refresh) {
+    if (window.__VL_AI) return window.__VL_AI.get(!!refresh);
+    const r = await fetch('/api/settings' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' });
+    if (!r.ok) throw new Error('settings');
+    return r.json();
+  }
+  async function saveAiSettings(payload) {
+    if (window.__VL_AI) return window.__VL_AI.set(payload);
+    const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (!r.ok) throw new Error('save');
+    return r.json();
+  }
+  let aiCfg = null;
+  let draftAgent = 'opencode';
+  let draftModels = {};
+  function renderAiForm() {
+    if (!aiCfg) return;
+    const body = $('modal-body');
+    const b = (aiCfg.backends && aiCfg.backends[draftAgent]) || { label: draftAgent, defaultModel: '', models: [] };
+    const curVal = String(draftModels[draftAgent] ?? '');
+    const list = Array.isArray(b.models) ? b.models : [];
+    const grouped = list.some((m) => m.includes('/'));
+    let opts = '<option value="">跟随默认' + (b.defaultModel ? '（' + esc(b.defaultModel) + '）' : '') + '</option>';
+    if (grouped) {
+      const groups = new Map();
+      for (const m of list) {
+        const i = m.indexOf('/');
+        const g = i > 0 ? m.slice(0, i) : '其他';
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(m);
+      }
+      for (const [g, ms] of groups) {
+        opts += '<optgroup label="' + esc(g) + '">' + ms.map((m) => '<option value="' + esc(m) + '">' + esc(m.slice(g.length + 1) || m) + '</option>').join('') + '</optgroup>';
+      }
+    } else {
+      opts += list.map((m) => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+    }
+    if (curVal && !list.includes(curVal)) opts += '<option value="' + esc(curVal) + '">当前：' + esc(curVal) + '</option>';
+    const segs = ['opencode', 'dsh', 'claude'].map((k) => {
+      const info = (aiCfg.backends && aiCfg.backends[k]) || { label: AI_NAMES[k] || k, installed: false };
+      return '<button type="button" data-ai-agent="' + k + '" class="' + (draftAgent === k ? 'on' : '') + (!info.installed ? ' miss' : '') + '">' +
+        esc(info.label) + (!info.installed ? '<small>未装</small>' : '') + '</button>';
+    }).join('');
+    const envHints = [];
+    if (aiCfg.envAgent) envHints.push('VIBE_LEARNING_AGENT=' + aiCfg.envAgent);
+    if (aiCfg.envModel) envHints.push('VIBE_LEARNING_MODEL=' + aiCfg.envModel);
+    body.innerHTML =
+      '<form class="ai-form" id="ai-form">' +
+        '<div class="ai-field"><span class="ai-label">后端</span><div class="ai-seg">' + segs + '</div></div>' +
+        '<div class="ai-field"><label class="ai-label" for="ai-model-sel">模型</label>' +
+          '<select class="ai-sel" id="ai-model-sel">' + opts + '</select>' +
+          '<input class="ai-inp" id="ai-model-inp" type="text" value="' + esc(curVal) + '" placeholder="留空跟随默认，或手动输入模型名">' +
+        '</div>' +
+        (envHints.length ? '<p class="ai-note">当前被环境变量覆盖：' + esc(envHints.join('，')) + '</p>' : '') +
+        '<div class="ai-foot">' +
+          '<button type="button" class="btn sm" id="ai-refresh">刷新列表</button>' +
+          '<div class="ai-foot-r"><button type="button" class="btn sm" id="ai-cancel">取消</button><button type="submit" class="btn sm primary" id="ai-save">保存</button></div>' +
+        '</div>' +
+      '</form>';
+    const sel = $('ai-model-sel');
+    const inp = $('ai-model-inp');
+    sel.value = curVal;
+    sel.addEventListener('change', () => { draftModels[draftAgent] = sel.value; inp.value = sel.value; });
+    inp.addEventListener('input', () => {
+      draftModels[draftAgent] = inp.value.trim();
+      sel.value = list.includes(draftModels[draftAgent]) ? draftModels[draftAgent] : '';
+    });
+    body.querySelectorAll('[data-ai-agent]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draftModels[draftAgent] = inp.value.trim();
+        draftAgent = btn.dataset.aiAgent;
+        renderAiForm();
+      });
+    });
+    $('ai-cancel').addEventListener('click', () => { $('modal').hidden = true; });
+    $('ai-refresh').addEventListener('click', async () => {
+      $('ai-refresh').disabled = true;
+      await openAiSettings(true);
+    });
+    $('ai-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = $('ai-save');
+      saveBtn.disabled = true;
+      const modelVal = inp.value.trim();
+      try {
+        const j = await saveAiSettings({ agent: draftAgent, model: modelVal });
+        aiCfg = j;
+        renderAiBtn({ agent: j.agent, model: j.effectiveModel });
+        $('modal').hidden = true;
+        toast('已切换为 ' + aiLabel(S.ai) + '，下次提问生效');
+      } catch {
+        toast('保存设置失败，请重试');
+        saveBtn.disabled = false;
+      }
+    });
+  }
+  async function openAiSettings(refresh) {
+    $('modal-title').textContent = '后端与模型';
+    $('modal').hidden = false;
+    if (!refresh) $('modal-body').innerHTML = '<p class="ai-note">正在读取可用后端和模型…</p>';
+    try {
+      const j = await fetchAiSettings(refresh);
+      aiCfg = j;
+      if (!refresh) {
+        draftAgent = j.savedAgent || j.agent || 'opencode';
+        draftModels = Object.assign({}, j.savedModels || {});
+      }
+      renderAiForm();
+    } catch {
+      $('modal-body').innerHTML = '<p class="ai-note">读取设置失败，请确认本机服务正在运行。</p>';
+    }
+  }
+  if (window.__VL_AI) {
+    const initAi = window.__VL_AI.get(false);
+    renderAiBtn({ agent: initAi.agent, model: initAi.effectiveModel });
+  }
+
   connectLocal().then((svc) => {
     S.sample = svc ? svc.sample : null;
     S.db = svc ? svc.db : null;
     S.files = svc ? svc.files : null;
     if (svc) {
+      if (svc.ai) renderAiBtn(svc.ai);
       let first = true;
       svc.db.collection('qa').orderBy('at').onSnapshot((s) => {
         if (S.pending) return;
@@ -2243,6 +2397,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         revs = r.docs || {};
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
+        if (r.ai) renderAiBtn(r.ai);
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
       } catch { /* 服务暂时连不上，下一轮再试 */ } finally { polling = false; }
     }
@@ -2295,7 +2450,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
       return { text: end.text || text };
     }
-    return { db, sample, files };
+    return { db, sample, files, ai: first.ai };
   }
   // Claude Code 重新生成了学习页：手上没事就直接刷新，有没发出去的字就先提醒
   // 首页上写的那句话带在地址里（?ask=）：项目还是空的，就直接问它
