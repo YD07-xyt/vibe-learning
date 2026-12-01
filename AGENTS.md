@@ -11,29 +11,29 @@
 一个在自己电脑上运行的学习小产品。学习者在首页写一句想学的，AI 回答，每个回答配一张 AI 自己画的图（SVG），帮他在脑子里搭起模型；讲的是有先后的事，这张图分几页亮出来，边讲边画：每页出一个变化，讲它的话就画在图里、挨着它（`answer-spec.md`「一步步翻」）。回答里哪段没懂，选中它接着问，问答挂在旁边的备注里，备注还能展开成整页；左边的目录、顶上的地图记着一路是怎么问下来的。想检查自己懂没懂，点白框右上角的图标开一页复述，用自己的话讲，AI 把他讲的模型画出来、和正确的对比、改正；改好的图可以收进首页的「思维模型」。
 
 ```
-浏览器里的页面  ⇄  serve.mjs（本机服务，127.0.0.1:4178）  ⇄  claude -p（学习者自己的 Claude Code 登录和额度）
+浏览器里的页面  ⇄  serve.mjs（本机服务，127.0.0.1:4178）  ⇄  opencode run（默认）/ dsh headless / claude -p
                          │
                   ~/.vibe-learning/<项目>/：topic.json、data/qa/<id>.json、files/
 ```
 
-- **装**：`install.sh` 把这个文件夹放到 `~/.claude/skills/vibe-learning/`（它本身就是一个 Claude Code skill，`SKILL.md` 在根目录），没有合适的 Node 就下载一份放进 `~/.vibe-learning/_node/`，再运行 `setup.mjs`：做 Mac 图标、桌面放快捷方式、打开首页。再运行一次 `install.sh` 就是更新。
-- **打开**：点「Vibe Learning」图标，或者 `node serve.mjs`，两者一样：服务没开就在后台开起来，再在浏览器里打开首页 `http://127.0.0.1:4178/`。服务一直开到关机。在 Claude Code 里打 `/vibe-learning` 也行（照 `SKILL.md` 打开图标）。
+- **装**：`install.sh` 支持 Linux 和 macOS，把程序放到 `~/.agents/skills/vibe-learning/`（OpenCode 和 dsh 共用的 Skill 目录，`SKILL.md` 在根目录），没有合适的 Node 就下载一份放进 `~/.vibe-learning/_node/`，再运行 `setup.mjs`：macOS 做 `.app` 图标与桌面快捷方式，Linux 写 `~/.local/share/applications/vibe-learning.desktop`，并打开首页。
+- **打开**：点快捷方式或运行 `node serve.mjs`，两者一样：服务没开就在后台开起来，再在浏览器里打开首页 `http://127.0.0.1:4178/`（Linux 用 `xdg-open`，macOS 用 `open`）。服务一直开到关机。在 OpenCode / dsh / Claude Code 里说「打开 Vibe Learning」也行。
 - **开新项目**：首页写一句话 → `POST /api/new` 建好 `<项目>/topic.json`（带 `preparing`）→ 页面跳到 `/<项目>/?ask=<原话>`，自己开始回答这句话。同时服务在后台（`prepareTopic`）照 `topic-spec.md` 让 AI 起标题、写底稿、找资料、想几个接着问的问题，写回 `topic.json`；页面发现它变了，不刷新就换上新标题。
-- **提问**：`template.html` 里的 `buildPrompt()` 把材料拼成一条消息：学习者是谁、项目、资料在哪、底稿、`answer-spec.md` 全文、这一页是怎么一路长出来的、这一页最近 5 个问答、是不是在备注卡片里问的、问题本身。发到 `api/ask`，服务用 `runAgent()` 起 `claude -p`（Opus，思考力度 high）。回答是一行一个 JSON（文字块、图块），服务边收边转给页面，页面边收边画，写完存成 `data/qa/<id>.json`。
-- **AI 能碰什么**：能上网查；默认只读得到这个项目的文件夹和 `sources` 里写的路径（数据目录的 `settings.json` 里 `readAnywhere: true` 时整台电脑都读得到）；只能往项目的 `files/` 里写；不能运行命令。见 `serve.mjs` 的 `CLAUDE_TOOLS`。
+- **提问**：`template.html` 里的 `buildPrompt()` 把材料拼成一条消息：学习者是谁、项目、资料在哪、底稿、`answer-spec.md` 全文、这一页是怎么一路长出来的、这一页最近 5 个问答、是不是在备注卡片里问的、问题本身。发到 `api/ask`，服务用 `runAgent()` 按配置调用 `opencode run`（默认）、`dsh --profile headless` 或 `claude -p`。回答是一行一个 JSON（文字块、图块），服务边收边转给页面，页面边收边画，写完存成 `data/qa/<id>.json`。
+- **AI 能碰什么**：能上网查；默认只读得到这个项目的文件夹和 `sources` 里写的路径（数据目录的 `settings.json` 里 `readAnywhere: true` 时整台电脑都读得到）；只能往项目的 `files/` 里写；不能运行命令。OpenCode 后端会在 `<项目>/.opencode/agents/` 生成受限隐藏 agent（并同步子进程 `PWD`、用 `--standalone` 隔离缓存、结束后删除临时 session）；Claude 后端见 `CLAUDE_TOOLS`；dsh 后端用 `--permission-mode workspace-write|read-only --approval-policy never`。
 - **页面自己更新**：开着的页面每两秒问一次 `api/rev`。`template.html`、`home.html`、`answer-spec.md` 改了就刷新；`topic.json` 变了就重新取项目信息。
 
-## 换成别的 AI（Codex 等）
+## 多后端与扩展别的 AI
 
-只有 `serve.mjs` 的 `startAgent()` 在调 `claude -p`：输入是一段文字（提示词），输出要边写边交出文字（`onDelta`），查资料时报个状态（`onStatus`），最后给出全文。换成别的命令行 AI，改这一个函数，再照 `CLAUDE_TOOLS` 的意思给它同样的权限（能上网、只读项目文件夹、只写 `files/`、不能运行命令）。画图的质量要实际问几个问题看看，回答格式在 `answer-spec.md`。
+`serve.mjs` 的 `startAgent()` 通过 `VIBE_LEARNING_AGENT` 或 `~/.vibe-learning/settings.json` 里的 `agent` 字段分发到 `startOpenCode`（默认）、`startDsh`、`startClaude`；模型通过 `VIBE_LEARNING_MODEL` 或 `settings.json` 里的 `model` 指定（OpenCode 留空且 `opencode.json` 未设 `model` 时，会自动回退到 OpenCode TUI 最近使用的模型）。想再接入别的命令行 AI，只需新增一个 `start*()` 分支，实现 `onDelta`、`onStatus` 和 `{ done, kill }` 并对齐同样的工具权限边界。
 
 ## 文件
 
 | 文件 | 用途 |
 |---|---|
-| `SKILL.md` | Claude Code 的 skill：打开、我想学 X、更新、能读整台电脑、出问题、卸载 |
-| `install.sh` | 安装和更新（Mac）：下载到 `~/.claude/skills/vibe-learning/`、找或下载 Node、运行 `setup.mjs` |
-| `setup.mjs` | 装好以后做的事：检查 Claude Code、做图标、桌面快捷方式、打开首页，最后打印给用户的几句用法 |
+| `SKILL.md` | 通用 Skill（兼容 OpenCode / dsh / Claude Code，支持 Linux 和 macOS）：打开、我想学 X、切换后端、更新、能读整台电脑、出问题、卸载 |
+| `install.sh` | 安装和更新（Linux / macOS）：检查 AI CLI、下载到 `~/.agents/skills/vibe-learning/`、找或下载 Node、运行 `setup.mjs` |
+| `setup.mjs` | 装好以后做的事：检查 AI CLI、创建启动快捷方式（macOS `.app` / Linux `.desktop`）、打开首页，最后打印给用户的几句用法 |
 | `serve.mjs` | 本机服务，也是命令行：`node serve.mjs` 打开首页，`node serve.mjs <项目>` 打开某个项目，`stop` 关掉，`run` 前台运行。首页、开新项目（后台开题）、学习页、存取问答、提问都在这里 |
 | `render.mjs` | 现场把 `topic.json` 和回答格式填进 `template.html`；首页的项目列表；检查一个项目的数据格式 |
 | `template.html` | 学习页，所有项目共用，不为某个项目改它。AI 画的 SVG 在这里清理（去掉脚本和外部资源、给 id 加前缀）后放进页面 |
