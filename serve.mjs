@@ -6,7 +6,7 @@
 //   node serve.mjs run        在前台运行（看日志、调试用）
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
-// 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
+// 页面里提问，调用本机命令行 AI（默认 OpenCode，也可切到 dsh 或 Claude Code）。
 // 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
@@ -84,7 +84,9 @@ async function open(slug) {
     }
   }
   const url = BASE + '/' + (slug ? slug + '/' : '');
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+  if (!process.env.VIBE_LEARNING_NO_OPEN) {
+    execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+  }
   console.log(`Vibe Learning：${url}`);
 }
 
@@ -112,7 +114,7 @@ function serve() {
     console.error(e.code === 'EADDRINUSE' ? `端口 ${PORT} 被占用了` : e);
     process.exit(1);
   });
-  server.listen(PORT, HOST, () => console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`));
+  server.listen(PORT, HOST, () => console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}，后端 ${agentKind()}）`));
 }
 
 async function handle(req, res) {
@@ -123,7 +125,7 @@ async function handle(req, res) {
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
   }
   const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
+  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, agent: agentKind() });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
   if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
@@ -462,13 +464,17 @@ async function ask(req, res, dir) {
 }
 
 // ---------- 本机的 AI ----------
+// 支持三种命令行后端：opencode（默认）、dsh、claude。
+// 通过环境变量 VIBE_LEARNING_AGENT 或 ~/.vibe-learning/settings.json 里的 {"agent": "opencode"|"dsh"|"claude"} 切换；
+// 模型可通过 VIBE_LEARNING_MODEL 或 settings.json 里的 "model" 指定（OpenCode/dsh 留空则用各自默认模型）。
 // tools：learn（回答问题：能读、能搜、能上网查，只能往 files/ 里写）、research（开题：能读、能上网查，不写）、none。
-// 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径（--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
+// 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径；settings.json 里 readAnywhere 为 true 时整台电脑都能读
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。';
-// 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
+// Claude Code 默认档位：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
 const CLAUDE_MODEL = 'opus';
 const CLAUDE_EFFORT = 'high';
+const VALID_AGENTS = new Set(['opencode', 'dsh', 'claude']);
 // 每种是 [能用的工具, 不用问就允许的]；没列进第二项的，--permission-mode dontAsk 下一律拒绝。
 // 工作目录和 --add-dir 的目录里本来就能读、能搜，不用列；写文件归 Edit(…) 管（也管 Write）
 const CLAUDE_TOOLS = {
@@ -476,11 +482,56 @@ const CLAUDE_TOOLS = {
   research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
 };
 const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
-// 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
+const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 AI 助手里说「让 Vibe Learning 能读我电脑上的文件」。';
+// 数据目录下的 settings.json：
+//   { "agent": "opencode"|"dsh"|"claude", "model": "...", "readAnywhere": true }
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
   return s && typeof s === 'object' ? s : {};
+}
+function agentKind() {
+  const v = String(process.env.VIBE_LEARNING_AGENT || settings().agent || 'opencode').trim().toLowerCase();
+  return VALID_AGENTS.has(v) ? v : 'opencode';
+}
+function configuredModel() {
+  return String(process.env.VIBE_LEARNING_MODEL || settings().model || '').trim();
+}
+// OpenCode 用户常在 TUI 里选模型（记在 state/opencode/model.json），不一定写进 opencode.json；
+// 未显式指定模型且 opencode.json 未设默认模型时，回退到 TUI 最近使用的模型，避免落到免费限额模型。
+function openCodeFallbackModel() {
+  const cfgDir = process.env.XDG_CONFIG_HOME
+    ? path.join(process.env.XDG_CONFIG_HOME, 'opencode')
+    : path.join(os.homedir(), '.config', 'opencode');
+  for (const name of ['opencode.json', 'opencode.jsonc']) {
+    const cfg = readJson(path.join(cfgDir, name));
+    if (typeof cfg?.model === 'string' && cfg.model.trim()) return '';
+  }
+  const stateDir = process.env.XDG_STATE_HOME
+    ? path.join(process.env.XDG_STATE_HOME, 'opencode')
+    : path.join(os.homedir(), '.local', 'state', 'opencode');
+  const st = readJson(path.join(stateDir, 'model.json'));
+  const first = Array.isArray(st?.recent) ? st.recent.find((m) => m?.providerID && m?.modelID) : null;
+  return first ? `${first.providerID}/${first.modelID}` : '';
+}
+// 从桌面快捷方式启动时 PATH 往往不包含用户级 bin 目录，补齐常见位置；同时把 PWD 同步到子进程 cwd
+function childEnv(cwd, stripKeys = []) {
+  const env = { ...process.env, PWD: cwd };
+  for (const k of stripKeys) delete env[k];
+  const home = os.homedir();
+  const extra = [
+    path.join(home, '.opencode', 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ];
+  const parts = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of extra) {
+    if (!parts.includes(dir) && fs.existsSync(dir)) parts.push(dir);
+  }
+  env.PATH = parts.join(path.delimiter);
+  return env;
 }
 // topic.json 的 sources 里写的、确实存在的文件夹（是文件就用它所在的文件夹）
 function sourceDirs(cwd) {
@@ -505,16 +556,179 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
-  const env = { ...process.env };
-  for (const k of SESSION_ENV) delete env[k];
+function startAgent(opts) {
+  const kind = agentKind();
+  if (kind === 'claude') return startClaude(opts);
+  if (kind === 'dsh') return startDsh(opts);
+  return startOpenCode(opts);
+}
+
+// 为 OpenCode 生成项目级隐藏 agent（放在 <项目>/.opencode/agents/），对齐权限边界与导师系统提示词
+function ensureOpenCodeAgent(cwd, tools, wide) {
+  const role = tools === 'learn' || tools === 'research' ? tools : 'none';
+  const name = `vibe-learning-${role}`;
+  const perms = [{ action: '*', resource: '*', effect: 'deny' }];
+  if (role !== 'none') {
+    perms.push(
+      { action: 'read', resource: '*', effect: 'allow' },
+      { action: 'glob', resource: '*', effect: 'allow' },
+      { action: 'grep', resource: '*', effect: 'allow' },
+      { action: 'webfetch', resource: '*', effect: 'allow' },
+      { action: 'websearch', resource: '*', effect: 'allow' },
+    );
+    if (wide) {
+      perms.push({ action: 'external_directory', resource: '*', effect: 'allow' });
+    } else {
+      for (const d of sourceDirs(cwd)) {
+        const norm = d.replace(/\\/g, '/').replace(/\/+$/, '');
+        perms.push({ action: 'external_directory', resource: `${norm}/*`, effect: 'allow' });
+      }
+    }
+    if (role === 'learn') {
+      const filesAbs = path.join(cwd, 'files').replace(/\\/g, '/').replace(/\/+$/, '');
+      perms.push(
+        { action: 'edit', resource: 'files/*', effect: 'allow' },
+        { action: 'edit', resource: `${filesAbs}/*`, effect: 'allow' },
+      );
+    }
+  }
+  const body = SYSTEM + (role !== 'none' && !wide ? NARROW : '');
+  const lines = [
+    '---',
+    `description: ${JSON.stringify(`Vibe Learning ${role} agent`)}`,
+    'mode: primary',
+    'hidden: true',
+    'permissions:',
+    ...perms.flatMap((p) => [
+      `  - action: ${JSON.stringify(p.action)}`,
+      `    resource: ${JSON.stringify(p.resource)}`,
+      `    effect: ${JSON.stringify(p.effect)}`,
+    ]),
+    '---',
+    body,
+    '',
+  ];
+  const dir = path.join(cwd, '.opencode', 'agents');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${name}.md`);
+  const content = lines.join('\n');
+  if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== content) {
+    fs.writeFileSync(file, content, 'utf8');
+  }
+  return name;
+}
+
+function startOpenCode({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  const env = childEnv(cwd);
+  const wide = (tools === 'learn' || tools === 'research') && settings().readAnywhere === true;
+  const agentId = ensureOpenCodeAgent(cwd, tools, wide);
+  const bin = process.env.VIBE_LEARNING_OPENCODE_BIN || 'opencode';
+  const model = configuredModel() || openCodeFallbackModel();
+  const args = ['run', '--standalone', '--format', 'json', '--agent', agentId, '--auto'];
+  if (model) args.push('--model', model);
+  const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let text = '';
+  let stderr = '';
+  let rawOut = '';
+  let sessionID = '';
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let over = false;
+  const finish = (o) => { if (!over) { over = true; settle(o); } };
+  const cleanupSession = () => {
+    if (!sessionID || process.env.VIBE_LEARNING_KEEP_SESSIONS === '1') return;
+    const id = sessionID;
+    sessionID = '';
+    spawn(bin, ['session', 'delete', id], { env, stdio: 'ignore' }).on('error', () => {});
+  };
+  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  child.stdin.on('error', () => {});
+  child.stdin.end(prompt);
+  child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let o;
+    try { o = JSON.parse(line); } catch { rawOut = (rawOut + line + '\n').slice(-2000); return; }
+    if (typeof o.sessionID === 'string' && o.sessionID && !sessionID) sessionID = o.sessionID;
+    if (o.type === 'text' && typeof o.part?.text === 'string') {
+      text += o.part.text;
+      if (!over) onDelta(o.part.text);
+    } else if (o.type === 'tool_use') {
+      text = '';
+      if (!over) onStatus(toolStatus(o.part?.tool, o.part?.state?.input));
+    } else if (o.type === 'error') {
+      const msg = o.error?.message || o.message || o.error?.type || 'opencode error';
+      finish({ error: errorCode(msg), message: String(msg).slice(0, 400), text });
+    }
+  });
+  child.on('close', (code) => {
+    cleanupSession();
+    if (over) return;
+    const diag = (stderr.trim() || rawOut.trim());
+    if (diag) console.error(new Date().toISOString(), 'opencode run：', diag.slice(-800));
+    finish(text ? { text, model: model || 'opencode' } : { error: errorCode(diag), message: diag.slice(-400) || `opencode exited (${code})`, text });
+  });
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+}
+
+function startDsh({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  const env = childEnv(cwd);
+  const wide = (tools === 'learn' || tools === 'research') && settings().readAnywhere === true;
+  const bin = process.env.VIBE_LEARNING_DSH_BIN || 'dsh';
+  const permMode = tools === 'learn' ? 'workspace-write' : 'read-only';
+  const extraDirs = tools === 'learn' ? sourceDirs(cwd).flatMap((d) => ['--add-dir', d]) : [];
+  const args = ['--profile', 'headless', '--json', '--permission-mode', permMode, '--approval-policy', 'never', ...extraDirs, '-'];
+  const fullPrompt = SYSTEM + (tools !== 'none' && !wide ? NARROW : '') + '\n\n' + prompt;
+  const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let text = '';
+  let stderr = '';
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let over = false;
+  const finish = (o) => { if (!over) { over = true; settle(o); } };
+  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  child.stdin.on('error', () => {});
+  child.stdin.end(fullPrompt);
+  child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let o;
+    try { o = JSON.parse(line); } catch { return; }
+    if (o.type === 'tool_call') {
+      text = '';
+      if (!over) onStatus(toolStatus(o.tool, o.input));
+    } else if (o.type === 'text' && typeof o.text === 'string' && !o.truncated) {
+      text += o.text;
+      if (!over) onDelta(o.text);
+    } else if (o.type === 'final') {
+      if (o.reason && o.reason.kind && o.reason.kind !== 'completed') {
+        const msg = o.reason.message || o.reason.code || o.reason.kind;
+        finish({ error: errorCode(msg), message: String(msg).slice(0, 400), text: o.text || text });
+      } else {
+        const finalText = typeof o.text === 'string' && o.text ? o.text : text;
+        finish({ text: finalText, model: configuredModel() || 'dsh' });
+      }
+    } else if (o.type === 'error') {
+      const msg = o.message || o.code || 'dsh error';
+      finish({ error: errorCode(msg), message: String(msg).slice(0, 400), text });
+    }
+  });
+  child.on('close', (code) => {
+    if (over) return;
+    if (stderr.trim()) console.error(new Date().toISOString(), 'dsh headless：', stderr.trim().slice(-800));
+    finish(text ? { text, model: configuredModel() || 'dsh' } : { error: errorCode(stderr), message: stderr.trim().slice(-400) || `dsh exited (${code})`, text });
+  });
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+}
+
+function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  const env = childEnv(cwd, SESSION_ENV);
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
+  const model = configuredModel() || CLAUDE_MODEL;
   const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
+  const child = spawn(process.env.VIBE_LEARNING_CLAUDE_BIN || 'claude', [
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
-    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
+    '--model', model, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
   ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '';
@@ -541,27 +755,28 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
       }
     } else if (o.type === 'result') {
       if (o.is_error || o.subtype !== 'success') finish({ error: errorCode(o.result ?? o.subtype), message: String(o.result ?? o.subtype ?? '').slice(0, 400), text });
-      else finish({ text: typeof o.result === 'string' && o.result ? o.result : text, model: CLAUDE_MODEL });
+      else finish({ text: typeof o.result === 'string' && o.result ? o.result : text, model });
     }
   });
   child.on('close', () => {
     if (over) return;
     if (stderr.trim()) console.error(new Date().toISOString(), 'claude -p：', stderr.trim().slice(-800));
-    finish(text ? { text, model: CLAUDE_MODEL } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
+    finish(text ? { text, model } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
   });
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
 }
 
 function toolStatus(name, input) {
   const i = input ?? {};
+  const n = String(name ?? '').toLowerCase();
   const base = (f) => String(f ?? '').split('/').filter(Boolean).pop() ?? '';
   const cut = (v) => { const t = String(v ?? ''); return t.length > 40 ? t.slice(0, 40) + '…' : t; };
-  if (name === 'Read') return '在读 ' + base(i.file_path);
-  if (name === 'Grep') return '在搜「' + cut(i.pattern) + '」';
-  if (name === 'Glob') return '在找文件 ' + cut(i.pattern);
-  if (name === 'WebSearch') return '在网上搜「' + cut(i.query) + '」';
-  if (name === 'WebFetch') { try { return '在看网页 ' + new URL(i.url).host; } catch { return '在看网页'; } }
-  if (name === 'Write' || name === 'Edit') return '在存 ' + base(i.file_path);
+  if (n === 'read' || n === 'read_file') return '在读 ' + base(i.file_path ?? i.path);
+  if (n === 'grep' || n === 'search') return '在搜「' + cut(i.pattern ?? i.query) + '」';
+  if (n === 'glob' || n === 'list' || n === 'find') return '在找文件 ' + cut(i.pattern ?? i.path);
+  if (n === 'websearch' || n === 'web_search') return '在网上搜「' + cut(i.query) + '」';
+  if (n === 'webfetch' || n === 'web_fetch') { try { return '在看网页 ' + new URL(i.url).host; } catch { return '在看网页'; } }
+  if (n === 'write' || n === 'edit' || n === 'patch' || n === 'apply_patch') return '在存 ' + base(i.file_path ?? i.path);
   return '在查资料';
 }
 
