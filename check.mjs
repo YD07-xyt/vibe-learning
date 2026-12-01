@@ -67,6 +67,7 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
+    { t: 'fold', kind: 'detail', title: '详细解释 · model-b', md: '### 底层原理\n\n详细展开说明，支持 **加粗** 与 `代码`。' },
   ],
 };
 // 两条备注：一条从样例回答的开头长出来、里面追问过一次；另一条是备注的备注
@@ -92,10 +93,19 @@ const probe = `<script>
 window.__VL_DATA = ${JSON.stringify(DATA).replace(/</g, '\\u003c')};
 window.__VL_AI = (() => {
   const st = {
+    mode: 'single',
     agent: 'opencode',
     savedAgent: 'opencode',
     directHttp: true,
     savedModels: { opencode: 'demo/model-a', dsh: '', claude: '' },
+    roles: { skeleton: { agent: '', model: '' }, diagram: { agent: '', model: '' }, detail: { agent: '', model: '' }, prep: { agent: '', model: '' }, review: { agent: '', model: '' } },
+    suggestedRoles: {
+      skeleton: { agent: 'opencode', model: 'demo/model-a' },
+      diagram: { agent: 'opencode', model: 'demo/model-b' },
+      detail: { agent: 'dsh', model: 'deepseek-account/deepseek-v4-pro' },
+      prep: { agent: 'opencode', model: 'demo/model-a' },
+      review: { agent: '', model: '' },
+    },
     knowledgeDirs: ['/demo/global-kb'],
     topicKnowledgeDirs: [],
     envAgent: '',
@@ -117,8 +127,10 @@ window.__VL_AI = (() => {
   return {
     get: () => snap(),
     set: (p) => {
+      if (p && p.mode) st.mode = p.mode;
       if (p && p.agent) st.agent = st.savedAgent = p.agent;
       if (p && p.model !== undefined) st.savedModels[st.agent] = p.model;
+      if (p && p.roles) st.roles = JSON.parse(JSON.stringify(p.roles));
       if (p && p.directHttp !== undefined) st.directHttp = !!p.directHttp;
       if (p && Array.isArray(p.knowledgeDirs)) st.knowledgeDirs = p.knowledgeDirs.slice();
       return snap();
@@ -756,8 +768,27 @@ const runner = `<script>
       if (!txt.includes('/demo/project-kb') || !txt.includes('/demo/global-kb')) {
         out.push({ where: '本地知识库', kind: '添加项目知识目录后列表里没显示', detail: txt.slice(0, 120) });
       }
-      document.getElementById('ai-cancel').click();
-      checkStream('设置本地知识库以后');
+      // 切回「后端与模型」，启用多 AI 协作模式并保存
+      document.querySelector('#modal-body [data-ai-tab="model"]').click();
+      const collabBtn = document.querySelector('#modal-body [data-ai-mode="collab"]');
+      if (!collabBtn) { out.push({ where: '多 AI 协作', kind: '设置弹窗里没有多 AI 协作切换按钮', detail: '' }); return; }
+      collabBtn.click();
+      if (!document.querySelector('#modal-body [data-role-agent="skeleton"]') || !document.querySelector('#modal-body [data-role-model="detail"]')) {
+        out.push({ where: '多 AI 协作', kind: '切到协作模式后没列出各角色模型选择器', detail: '' });
+        return;
+      }
+      document.getElementById('ai-save').click();
+    },
+    () => {
+      if (!document.getElementById('modal').hidden) out.push({ where: '多 AI 协作', kind: '保存协作模式后弹窗没关闭', detail: '' });
+      const aiBtn = document.getElementById('btn-ai');
+      if (!aiBtn || !aiBtn.textContent.includes('多 AI 协作')) {
+        out.push({ where: '多 AI 协作', kind: '保存协作模式后顶栏按钮没显示「多 AI 协作」', detail: aiBtn ? aiBtn.textContent : '' });
+      }
+      const det = document.querySelector('#qa-zz-check details.fold-detail');
+      if (!det || det.open) out.push({ where: '详细解释', kind: '详细解释折叠块没画出或未默认折叠', detail: '' });
+      else det.querySelector('summary').click();
+      checkStream('切换多 AI 协作以后');
     },
   ];
   let i = 0;

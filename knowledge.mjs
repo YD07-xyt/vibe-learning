@@ -454,16 +454,16 @@ export function searchKnowledge({ query, globalDirs = [], topicDirs = [], root =
   return { hits, files, scannedFiles, ms: Date.now() - t0 };
 }
 
-export function formatKnowledgeContext(res, { includeFiles = true } = {}) {
+export function formatKnowledgeContext(res, { includePaths = false, includeFiles = false } = {}) {
   if (!res || !res.hits || !res.hits.length) return '';
   const blocks = res.hits.map((h, i) => {
     const tag = h.scope === 'project' ? '项目资料' : '本地知识库';
     const where = h.heading ? `${h.rel} · ${h.heading}` : h.rel;
-    return `[${i + 1}]（${tag}）${where}\n路径：${h.path}\n${h.snippet}`;
+    return `[${i + 1}]（${tag}）${where}` + (includePaths ? `\n路径：${h.path}` : '') + `\n${h.snippet}`;
   });
   let out = '【本地参考资料（优先参考以下资料作答；若与常识有差异，以本地资料为准并注明出处文件名）】\n\n' + blocks.join('\n\n---\n\n');
   if (includeFiles && res.files && res.files.length > res.hits.length) {
-    const extra = res.files.map((f) => `- ${f.rel}（${f.path}）`).join('\n');
+    const extra = res.files.map((f) => `- ${f.rel}` + (includePaths ? `（${f.path}）` : '')).join('\n');
     out += '\n\n【其余相关本地文件】\n' + extra;
   }
   return out;

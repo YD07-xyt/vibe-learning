@@ -150,6 +150,15 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .k-del:hover { color: var(--r-contrast); background: color-mix(in srgb, var(--r-contrast) 10%, transparent); }
 .k-add { display: flex; gap: 8px; }
 .k-add .ai-inp { flex: 1; min-width: 0; font-family: var(--f-mono); font-size: 13px; }
+.modal-box { width: min(560px, 100%); }
+.role-list { display: flex; flex-direction: column; gap: 10px; }
+.role-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
+.role-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.role-head b { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.role-head span { font-size: 12px; color: var(--ink-3); }
+.role-pick { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 8px; }
+.role-pick .ai-sel { padding: 6px 8px; font-size: 13px; }
+@media (max-width: 520px) { .role-pick { grid-template-columns: 1fr; } }
 </style>
 
 <main class="home" id="home">
@@ -355,10 +364,18 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 
   // 后端与模型 / 本地知识库设置
   const AI_NAMES = { opencode: 'OpenCode', dsh: 'dsh', claude: 'Claude Code' };
+  const ROLES = [
+    ['skeleton', '骨架师', '先流式出结论、骨架与术语'],
+    ['diagram', '绘图师', '依据蓝图并发画原理图'],
+    ['detail', '深挖导师', '并发写详细解释（默认折叠）'],
+    ['prep', '开题与记忆', '后台生成底稿与认知摘要'],
+    ['review', '审校模型', '点「审校」时用，留空自动换家族'],
+  ];
+  const shortMod = (m) => { const s = String(m || ''); const i = s.indexOf('/'); return i > 0 ? s.slice(i + 1) : s; };
   const aiLabel = (ai) => {
+    if (ai && ai.mode === 'collab') return '多 AI 协作';
     const a = AI_NAMES[ai && ai.agent] || (ai && ai.agent) || 'AI';
-    const m = String((ai && ai.model) || '');
-    const shortM = m.includes('/') ? m.slice(m.indexOf('/') + 1) : m;
+    const shortM = shortMod(ai && ai.model);
     return shortM ? a + ' · ' + shortM : a;
   };
   function renderAiBar() {
@@ -366,18 +383,42 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('ai-bar').hidden = false;
     $('btn-ai').textContent = aiLabel(data.ai) + ' ▾';
     const kCnt = Number(data.ai.knowledgeCount) || 0;
-    $('btn-ai').title = '后端：' + (AI_NAMES[data.ai.agent] || data.ai.agent) +
-      (data.ai.model ? '，模型：' + data.ai.model : '') +
-      (kCnt ? '，已绑 ' + kCnt + ' 个本地知识目录' : '') + '（点击设置）';
+    const detail = data.ai.mode === 'collab' && data.ai.roles
+      ? '多 AI 协作（骨架：' + shortMod(data.ai.roles.skeleton) + ' / 画图：' + shortMod(data.ai.roles.diagram) + ' / 详解：' + shortMod(data.ai.roles.detail) + '）'
+      : '后端：' + (AI_NAMES[data.ai.agent] || data.ai.agent) + (data.ai.model ? '，模型：' + data.ai.model : '');
+    $('btn-ai').title = detail + (kCnt ? '，已绑 ' + kCnt + ' 个本地知识目录' : '') + '（点击设置）';
   }
   renderAiBar();
 
   let aiCfg = null;
   let aiTab = 'model';
+  let draftMode = 'single';
   let draftAgent = 'opencode';
   let draftModels = {};
+  let draftRoles = {};
   let draftDirect = true;
   let fsTimer = 0;
+
+  function modelOptionsHTML(list, curVal, defaultLabel) {
+    const grouped = list.some((m) => m.includes('/'));
+    let opts = '<option value="">' + esc(defaultLabel) + '</option>';
+    if (grouped) {
+      const groups = new Map();
+      for (const m of list) {
+        const i = m.indexOf('/');
+        const g = i > 0 ? m.slice(0, i) : '其他';
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(m);
+      }
+      for (const [g, ms] of groups) {
+        opts += '<optgroup label="' + esc(g) + '">' + ms.map((m) => '<option value="' + esc(m) + '">' + esc(m.slice(g.length + 1) || m) + '</option>').join('') + '</optgroup>';
+      }
+    } else {
+      opts += list.map((m) => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+    }
+    if (curVal && !list.includes(curVal)) opts += '<option value="' + esc(curVal) + '">当前：' + esc(curVal) + '</option>';
+    return opts;
+  }
 
   function renderDirList(stats, attr) {
     if (!stats || !stats.length) return '<p class="ai-note">尚未添加目录（支持 Markdown、文本、代码、PDF）。</p>';
@@ -462,42 +503,62 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       return;
     }
 
-    const b = (aiCfg.backends && aiCfg.backends[draftAgent]) || { label: draftAgent, defaultModel: '', models: [] };
-    const curVal = String(draftModels[draftAgent] ?? '');
-    const list = Array.isArray(b.models) ? b.models : [];
-    const grouped = list.some((m) => m.includes('/'));
-    let opts = '<option value="">跟随默认' + (b.defaultModel ? '（' + esc(b.defaultModel) + '）' : '') + '</option>';
-    if (grouped) {
-      const groups = new Map();
-      for (const m of list) {
-        const i = m.indexOf('/');
-        const g = i > 0 ? m.slice(0, i) : '其他';
-        if (!groups.has(g)) groups.set(g, []);
-        groups.get(g).push(m);
-      }
-      for (const [g, ms] of groups) {
-        opts += '<optgroup label="' + esc(g) + '">' + ms.map((m) => '<option value="' + esc(m) + '">' + esc(m.slice(g.length + 1) || m) + '</option>').join('') + '</optgroup>';
-      }
+    const modeSegs =
+      '<div class="ai-field"><span class="ai-label">工作模式</span><div class="ai-seg">' +
+        '<button type="button" data-ai-mode="single" class="' + (draftMode === 'single' ? 'on' : '') + '">单 AI</button>' +
+        '<button type="button" data-ai-mode="collab" class="' + (draftMode === 'collab' ? 'on' : '') + '">多 AI 协作</button>' +
+      '</div></div>';
+
+    let modeBody = '';
+    let list = [];
+    let curVal = '';
+    if (draftMode === 'collab') {
+      const sug = aiCfg.suggestedRoles || {};
+      modeBody = '<div class="role-list">' + ROLES.map(([rk, rTitle, rDesc]) => {
+        const cur = draftRoles[rk] || { agent: '', model: '' };
+        const sRole = sug[rk] || {};
+        const effAgent = cur.agent || sRole.agent || draftAgent;
+        const bInfo = (aiCfg.backends && aiCfg.backends[effAgent]) || { models: [], defaultModel: '' };
+        const defMod = cur.agent ? (bInfo.defaultModel || '') : (sRole.model || bInfo.defaultModel || '');
+        const agOpts = '<option value="">' + (rk === 'review' ? '自动换家族' : '自动（' + esc(AI_NAMES[sRole.agent] || sRole.agent || '默认') + '）') + '</option>' +
+          ['opencode', 'dsh', 'claude'].map((k) => {
+            const info = (aiCfg.backends && aiCfg.backends[k]) || { label: AI_NAMES[k] || k, installed: false };
+            return '<option value="' + k + '">' + esc(info.label) + (info.installed ? '' : '（未装）') + '</option>';
+          }).join('');
+        const defLabel = rk === 'review' && !cur.agent ? '自动选不同家族模型' : '推荐' + (defMod ? '（' + shortMod(defMod) + '）' : '默认');
+        const mOpts = modelOptionsHTML(Array.isArray(bInfo.models) ? bInfo.models : [], cur.model || '', defLabel);
+        return '<div class="role-row">' +
+          '<div class="role-head"><b>' + esc(rTitle) + '</b><span>' + esc(rDesc) + '</span></div>' +
+          '<div class="role-pick">' +
+            '<select class="ai-sel" data-role-agent="' + rk + '">' + agOpts + '</select>' +
+            '<select class="ai-sel" data-role-model="' + rk + '">' + mOpts + '</select>' +
+          '</div>' +
+        '</div>';
+      }).join('') + '</div>';
     } else {
-      opts += list.map((m) => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+      const b = (aiCfg.backends && aiCfg.backends[draftAgent]) || { label: draftAgent, defaultModel: '', models: [] };
+      curVal = String(draftModels[draftAgent] ?? '');
+      list = Array.isArray(b.models) ? b.models : [];
+      const opts = modelOptionsHTML(list, curVal, '跟随默认' + (b.defaultModel ? '（' + b.defaultModel + '）' : ''));
+      const segs = ['opencode', 'dsh', 'claude'].map((k) => {
+        const info = (aiCfg.backends && aiCfg.backends[k]) || { label: AI_NAMES[k] || k, installed: false };
+        return '<button type="button" data-ai-agent="' + k + '" class="' + (draftAgent === k ? 'on' : '') + (!info.installed ? ' miss' : '') + '">' +
+          esc(info.label) + (!info.installed ? '<small>未装</small>' : '') + '</button>';
+      }).join('');
+      modeBody =
+        '<div class="ai-field"><span class="ai-label">后端</span><div class="ai-seg">' + segs + '</div></div>' +
+        '<div class="ai-field"><label class="ai-label" for="ai-model-sel">模型</label>' +
+          '<select class="ai-sel" id="ai-model-sel">' + opts + '</select>' +
+          '<input class="ai-inp" id="ai-model-inp" type="text" value="' + esc(curVal) + '" placeholder="留空跟随默认，或手动输入模型名">' +
+        '</div>';
     }
-    const inList = !curVal || list.includes(curVal);
-    if (!inList) opts += '<option value="' + esc(curVal) + '">当前：' + esc(curVal) + '</option>';
-    const segs = ['opencode', 'dsh', 'claude'].map((k) => {
-      const info = (aiCfg.backends && aiCfg.backends[k]) || { label: AI_NAMES[k] || k, installed: false };
-      return '<button type="button" data-ai-agent="' + k + '" class="' + (draftAgent === k ? 'on' : '') + (!info.installed ? ' miss' : '') + '">' +
-        esc(info.label) + (!info.installed ? '<small>未装</small>' : '') + '</button>';
-    }).join('');
+
     const envHints = [];
     if (aiCfg.envAgent) envHints.push('VIBE_LEARNING_AGENT=' + aiCfg.envAgent);
     if (aiCfg.envModel) envHints.push('VIBE_LEARNING_MODEL=' + aiCfg.envModel);
     body.innerHTML = tabs +
       '<form class="ai-form" id="ai-form">' +
-        '<div class="ai-field"><span class="ai-label">后端</span><div class="ai-seg">' + segs + '</div></div>' +
-        '<div class="ai-field"><label class="ai-label" for="ai-model-sel">模型</label>' +
-          '<select class="ai-sel" id="ai-model-sel">' + opts + '</select>' +
-          '<input class="ai-inp" id="ai-model-inp" type="text" value="' + esc(curVal) + '" placeholder="留空跟随默认，或手动输入模型名">' +
-        '</div>' +
+        modeSegs + modeBody +
         '<label class="ai-chk"><input type="checkbox" id="ai-direct"' + (draftDirect ? ' checked' : '') + '>直连流式加速（免冷启动、逐字输出，需工具时自动切回本机后端）</label>' +
         (envHints.length ? '<p class="ai-note">当前被环境变量覆盖：' + esc(envHints.join('，')) + '</p>' : '') +
         '<div class="ai-foot">' +
@@ -506,23 +567,52 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
         '</div>' +
       '</form>';
     wireTabs(body);
-    const sel = $('ai-model-sel');
-    const inp = $('ai-model-inp');
-    const dirChk = $('ai-direct');
-    sel.value = curVal;
-    sel.addEventListener('change', () => { draftModels[draftAgent] = sel.value; inp.value = sel.value; });
-    inp.addEventListener('input', () => {
-      draftModels[draftAgent] = inp.value.trim();
-      sel.value = list.includes(draftModels[draftAgent]) ? draftModels[draftAgent] : '';
-    });
-    dirChk.addEventListener('change', () => { draftDirect = dirChk.checked; });
-    body.querySelectorAll('[data-ai-agent]').forEach((btn) => {
+    body.querySelectorAll('[data-ai-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        draftModels[draftAgent] = inp.value.trim();
-        draftAgent = btn.dataset.aiAgent;
+        const inp = $('ai-model-inp');
+        if (inp) draftModels[draftAgent] = inp.value.trim();
+        draftMode = btn.dataset.aiMode;
         renderAiModal();
       });
     });
+    const dirChk = $('ai-direct');
+    dirChk.addEventListener('change', () => { draftDirect = dirChk.checked; });
+    if (draftMode === 'collab') {
+      ROLES.forEach(([rk]) => {
+        const cur = draftRoles[rk] || { agent: '', model: '' };
+        const agSel = body.querySelector('[data-role-agent="' + rk + '"]');
+        const mSel = body.querySelector('[data-role-model="' + rk + '"]');
+        if (agSel) {
+          agSel.value = cur.agent || '';
+          agSel.addEventListener('change', () => {
+            draftRoles[rk] = { agent: agSel.value, model: '' };
+            renderAiModal();
+          });
+        }
+        if (mSel) {
+          mSel.value = cur.model || '';
+          mSel.addEventListener('change', () => {
+            draftRoles[rk] = { agent: (draftRoles[rk] && draftRoles[rk].agent) || '', model: mSel.value };
+          });
+        }
+      });
+    } else {
+      const sel = $('ai-model-sel');
+      const inp = $('ai-model-inp');
+      sel.value = curVal;
+      sel.addEventListener('change', () => { draftModels[draftAgent] = sel.value; inp.value = sel.value; });
+      inp.addEventListener('input', () => {
+        draftModels[draftAgent] = inp.value.trim();
+        sel.value = list.includes(draftModels[draftAgent]) ? draftModels[draftAgent] : '';
+      });
+      body.querySelectorAll('[data-ai-agent]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draftModels[draftAgent] = inp.value.trim();
+          draftAgent = btn.dataset.aiAgent;
+          renderAiModal();
+        });
+      });
+    }
     $('ai-cancel').addEventListener('click', () => { $('ai-modal').hidden = true; });
     $('ai-refresh').addEventListener('click', async () => {
       $('ai-refresh').disabled = true;
@@ -532,13 +622,18 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       e.preventDefault();
       const saveBtn = $('ai-save');
       saveBtn.disabled = true;
-      const modelVal = inp.value.trim();
+      const inp = $('ai-model-inp');
+      const modelVal = inp ? inp.value.trim() : (draftModels[draftAgent] || '');
       try {
-        const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: draftAgent, model: modelVal, directHttp: draftDirect }) });
+        const r = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: draftMode, agent: draftAgent, model: modelVal, roles: draftRoles, directHttp: draftDirect }),
+        });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'save');
         aiCfg = j;
-        data.ai = { agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
+        data.ai = { mode: j.mode, agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
         renderAiBar();
         $('ai-modal').hidden = true;
         say('已保存：' + aiLabel(data.ai) + '，下次提问生效。');
@@ -564,7 +659,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       const j = await r.json();
       if (!r.ok) throw new Error('save');
       aiCfg = j;
-      data.ai = { agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
+      data.ai = { mode: j.mode, agent: j.agent, model: j.effectiveModel, directHttp: j.directHttp, knowledgeCount: (j.knowledgeDirs || []).length };
       renderAiBar();
       renderAiModal();
     } catch {
@@ -580,8 +675,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       if (!r.ok) throw new Error('settings');
       aiCfg = j;
       if (!refresh) {
+        draftMode = j.mode === 'collab' ? 'collab' : 'single';
         draftAgent = j.savedAgent || j.agent || 'opencode';
         draftModels = Object.assign({}, j.savedModels || {});
+        draftRoles = JSON.parse(JSON.stringify(j.roles || {}));
         draftDirect = j.directHttp !== false;
       }
       renderAiModal();

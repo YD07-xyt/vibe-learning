@@ -198,7 +198,7 @@ function classifyHttpError(status, msg) {
   return 'upstream_error';
 }
 
-export function startDirectHttp({ spec, system = '', staticPrefix = '', prompt = '', maxTokens = 8192, onDelta = () => {} }) {
+export function startDirectHttp({ spec, system = '', staticPrefix = '', prompt = '', maxTokens = 8192, thinkingBudget = 0, onDelta = () => {}, onStatus = () => {} }) {
   const ctl = new AbortController();
   let text = '';
   let over = false;
@@ -209,10 +209,14 @@ export function startDirectHttp({ spec, system = '', staticPrefix = '', prompt =
   (async () => {
     try {
       if (spec.protocol === 'anthropic') {
-        await runAnthropic({ spec, system, staticPrefix, prompt, maxTokens, signal: ctl.signal, onChunk: (d) => {
-          text += d;
-          if (!over) onDelta(d);
-        } });
+        await runAnthropic({
+          spec, system, staticPrefix, prompt, maxTokens, thinkingBudget, signal: ctl.signal,
+          onThinking: () => { if (!over && !text) onStatus('在思考', false); },
+          onChunk: (d) => {
+            text += d;
+            if (!over) onDelta(d);
+          },
+        });
       } else {
         await runOpenAI({ spec, system, staticPrefix, prompt, maxTokens, signal: ctl.signal, onChunk: (d) => {
           text += d;
@@ -246,21 +250,25 @@ export function startDirectHttp({ spec, system = '', staticPrefix = '', prompt =
   };
 }
 
-async function fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, signal, useCache }) {
+async function fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, thinkingBudget, signal, useCache, useThinking }) {
   const headers = {
     'content-type': 'application/json',
     'x-api-key': spec.apiKey,
     'anthropic-version': '2023-06-01',
     ...spec.headers,
   };
+  const effMax = useThinking && thinkingBudget >= 1024 ? Math.max(maxTokens, thinkingBudget + 1024) : maxTokens;
   const body = {
     model: spec.modelId,
-    max_tokens: maxTokens,
+    max_tokens: effMax,
     stream: true,
     messages: staticPrefix && useCache
       ? [{ role: 'user', content: [{ type: 'text', text: staticPrefix, cache_control: { type: 'ephemeral' } }, { type: 'text', text: prompt }] }]
       : [{ role: 'user', content: staticPrefix ? `${staticPrefix}\n\n${prompt}` : prompt }],
   };
+  if (useThinking && thinkingBudget >= 1024) {
+    body.thinking = { type: 'enabled', budget_tokens: thinkingBudget };
+  }
   if (system) {
     body.system = useCache
       ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
@@ -274,12 +282,13 @@ async function fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTok
   });
 }
 
-async function runAnthropic({ spec, system, staticPrefix, prompt, maxTokens, signal, onChunk }) {
-  let r = await fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, signal, useCache: true });
-  // 部分中转代理不支持 cache_control / 数组 system，遇到 400 自动降级重试一次
+async function runAnthropic({ spec, system, staticPrefix, prompt, maxTokens, thinkingBudget, signal, onThinking, onChunk }) {
+  const wantThink = Number(thinkingBudget) >= 1024;
+  let r = await fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, thinkingBudget, signal, useCache: true, useThinking: wantThink });
+  // 部分中转代理不支持 cache_control / thinking / 数组 system，遇到 400 自动降级重试一次
   if (r.status === 400) {
     await r.text().catch(() => '');
-    r = await fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, signal, useCache: false });
+    r = await fetchAnthropicStream({ spec, system, staticPrefix, prompt, maxTokens, thinkingBudget: 0, signal, useCache: false, useThinking: false });
   }
   if (!r.ok || !r.body) {
     const errText = await r.text().catch(() => '');
@@ -289,6 +298,7 @@ async function runAnthropic({ spec, system, staticPrefix, prompt, maxTokens, sig
   }
   const dec = new TextDecoder();
   let buf = '';
+  let notifiedThink = false;
   for await (const chunk of r.body) {
     buf += dec.decode(chunk, { stream: true });
     let idx;
@@ -300,7 +310,9 @@ async function runAnthropic({ spec, system, staticPrefix, prompt, maxTokens, sig
       if (!raw || raw === '[DONE]') continue;
       let o;
       try { o = JSON.parse(raw); } catch { continue; }
-      if (o.type === 'content_block_delta' && o.delta?.type === 'text_delta' && typeof o.delta.text === 'string') {
+      if (o.type === 'content_block_delta' && o.delta?.type === 'thinking_delta') {
+        if (!notifiedThink && onThinking) { notifiedThink = true; onThinking(); }
+      } else if (o.type === 'content_block_delta' && o.delta?.type === 'text_delta' && typeof o.delta.text === 'string') {
         onChunk(o.delta.text);
       } else if (o.type === 'error') {
         const msg = o.error?.message || o.message || 'anthropic stream error';
