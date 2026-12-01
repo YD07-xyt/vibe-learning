@@ -42,7 +42,7 @@ const fixture = {
   qmarks: [{ start: 1, end: 5, text: '排版检查' }],
   refs: [{ path: '/demo/notes/guide.md', rel: 'guide.md', name: 'guide.md', heading: '核心概念', scope: 'project', ext: '.md' }],
   blocks: [
-    { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
+    { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。\n\n#### 核心骨架\n\n- **基向量组合**：任意二维向量写成 $\\mathbf{v}=x\\mathbf{i}+y\\mathbf{j}$，矩阵 $A=\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}$ 记录变换后的基。\n- **路径保护**：变量 `$HOME` 与价格 $5 和 $10 不会被误当公式。\n\n> 先想一下：如果矩阵把平面压成一条直线，会丢掉哪些信息？' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
     { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
     { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
@@ -67,7 +67,7 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
-    { t: 'fold', kind: 'detail', title: '详细解释 · model-b', md: '### 底层原理\n\n详细展开说明，支持 **加粗** 与 `代码`。' },
+    { t: 'fold', kind: 'detail', title: '详细解释 · model-b', md: '### 底层原理\n\n详细展开说明，支持 **加粗**、行内公式 $Av=\\lambda v$、独立公式与 `代码`：\n\n$$\\text{秩}(A) + \\text{零化度}(A) = n$$' },
   ],
 };
 // 两条备注：一条从样例回答的开头长出来、里面追问过一次；另一条是备注的备注
@@ -145,6 +145,29 @@ window.__VL_REVIEW = (qa) => Promise.resolve({
   model: 'demo/reviewer',
   block: { t: 'fold', kind: 'review', title: 'AI 审校 · reviewer', md: '**核对结论**：主干准确；注意边界条件。' },
 });
+window.__VL_CALLS = [];
+window.__VL_FINISH_Q1 = null;
+window.__VL_SAMPLE = (turns, opts) => {
+  window.__VL_CALLS.push({ question: opts.question, recent: opts.recent, sharedContext: opts.sharedContext });
+  if (opts.question === '并行对话首问：特征值是什么？') {
+    const skBlocks = [{ t: 'text', md: '特征值是方向不变向量被拉伸的倍数。\\n\\n#### 核心骨架\\n\\n- **特征向量**：变换后方向不变的向量 $\\\\mathbf{v}=x\\\\mathbf{i}+y\\\\mathbf{j}$。' }];
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        if (opts.onSkeletonDone) opts.onSkeletonDone({ skeletonDone: true, blocks: skBlocks, model: 'demo-fast', skeletonModel: 'demo-fast', refs: [] });
+        window.__VL_FINISH_Q1 = () => {
+          const allBlocks = skBlocks.concat([
+            { t: 'view', kind: 'draw', title: '特征向量示意', alt: '一个箭头', svg: '<svg viewBox="0 0 720 140"><rect x="20" y="20" width="220" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="130" y="66" text-anchor="middle" font-size="15">方向不变 v</text></svg>' },
+            { t: 'fold', kind: 'detail', title: '详细解释 · demo-deep', md: '由 $\\\\det(A-\\\\lambda I)=0$ 求解特征值。' },
+          ]);
+          if (opts.onBlocks) opts.onBlocks(allBlocks);
+          resolve({ blocks: allBlocks, text: '', refs: [], model: 'demo-fast + demo-deep', collab: { skeleton: 'demo-fast', diagram: 'demo-vis', detail: 'demo-deep' } });
+        };
+      }, 20);
+    });
+  }
+  const b2 = [{ t: 'text', md: '追问立刻得到响应，且共享前文骨架。' }];
+  return Promise.resolve({ blocks: b2, text: '', refs: [], model: 'demo-fast', collab: null });
+};
 window.__VL_ERRORS = [];
 window.__VL_COURSE = ${JSON.stringify(!!readJson(path.join(dir, 'topic.json'))?.course)};
 window.__VL_PARTS = ${JSON.stringify([...new Set(qas.filter((q) => q.lesson && typeof q.lesson === 'object').sort((x, y) => String(x.at).localeCompare(String(y.at))).map((q) => q.lesson.part))])};
@@ -806,7 +829,88 @@ const runner = `<script>
       }
       const rv = document.querySelector('#qa-zz-check .rv');
       if (!rv || !rv.classList.contains('on')) out.push({ where: '审校', kind: '审校完成后审校图标没标亮', detail: '' });
+      // 数学公式渲染与代码/货币保护：Markdown 里的行内与块级 LaTeX 都要用 KaTeX 渲染，代码与货币符号不能被误判
+      const aText = document.querySelector('#qa-zz-check .a-text');
+      const detEl = document.querySelector('#qa-zz-check details.fold-detail');
+      if (!aText || aText.querySelectorAll('.katex').length < 2) out.push({ where: '数学公式', kind: '正文行内 LaTeX 公式没用 KaTeX 渲染', detail: '' });
+      if (aText && aText.textContent.includes('$\\\\mathbf{v}')) out.push({ where: '数学公式', kind: '正文里还残留原始 $...$ 源码', detail: '' });
+      const codeEl = aText && [...aText.querySelectorAll('code')].find((c) => c.textContent === '$HOME');
+      if (!codeEl) out.push({ where: '数学公式', kind: '行内代码里的 $HOME 被误改或丢失', detail: '' });
+      if (aText && !aText.textContent.includes('$5 和 $10')) out.push({ where: '数学公式', kind: '普通货币 $5 和 $10 被误当成了公式', detail: '' });
+      if (!detEl || !detEl.querySelector('.katex-block .katex')) out.push({ where: '数学公式', kind: '详细解释里的块级 $$...$$ 公式没用 KaTeX 渲染', detail: '' });
+      if (!aText || !aText.querySelector('h4') || !aText.querySelector('ul li') || !aText.querySelector('blockquote')) {
+        out.push({ where: '骨架层次', kind: '多层次骨架的标题、列表或引用块没渲染出来', detail: '' });
+      }
       checkStream('切换多 AI 协作与审校以后');
+      // 多对话 + 统一上下文 + 骨架出完即追问：点「+ 新对话」开出并行对话
+      const newBtn = document.getElementById('btn-new-chat');
+      if (!newBtn) { out.push({ where: '多对话', kind: '顶栏没有「+ 新对话」按钮', detail: '' }); return; }
+      newBtn.click();
+    },
+    () => {
+      const bar = document.getElementById('chat-bar');
+      if (!bar || bar.hidden || bar.querySelectorAll('.chat-tab').length < 2 || !bar.textContent.includes('统一上下文')) {
+        out.push({ where: '多对话', kind: '新开对话后切换栏或「统一上下文」标识没显示', detail: bar ? bar.textContent : '' });
+        return;
+      }
+      const inp = document.getElementById('ask-input');
+      inp.value = '并行对话首问：特征值是什么？';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('ask-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    },
+    () => {
+      // Q1 骨架已落盘，图和详解还在后台补全：此时输入框应已解锁、.enrich-bar 位于 .a 外面，可直接追问 Q2
+      const qa1 = document.querySelector('#main .qa');
+      const ebar = qa1 && qa1.querySelector('.enrich-bar');
+      const sendBtn = document.getElementById('btn-send');
+      if (!qa1 || !qa1.querySelector('.a-text .katex')) out.push({ where: '骨架即追问', kind: '骨架完成后没立刻展示问答与公式', detail: '' });
+      if (!ebar || qa1.querySelector('.a .enrich-bar')) out.push({ where: '骨架即追问', kind: '后台补全状态条没显示或错误混进了 .a 里面', detail: '' });
+      if (!sendBtn || sendBtn.hidden || sendBtn.disabled) out.push({ where: '骨架即追问', kind: '骨架完成后发送按钮还锁着，不能直接追问', detail: '' });
+      if (!window.__VL_CALLS[0] || !String(window.__VL_CALLS[0].sharedContext || '').includes('一句话回答')) {
+        out.push({ where: '统一上下文', kind: '新对话提问时没带入主对话的统一上下文', detail: JSON.stringify(window.__VL_CALLS[0] || null) });
+      }
+      // 立刻发追问 Q2（此时 Q1 仍在后台画图/写详解）
+      const inp = document.getElementById('ask-input');
+      inp.value = '直接追问第二句';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('ask-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    },
+    () => {
+      const qasNow = document.querySelectorAll('#main .qa');
+      if (qasNow.length < 2) out.push({ where: '骨架即追问', kind: '后台画图期间发的追问没显示出来', detail: '当前 ' + qasNow.length + ' 条' });
+      if (!window.__VL_CALLS[1] || !String(window.__VL_CALLS[1].recent || '').includes('特征向量')) {
+        out.push({ where: '骨架即追问', kind: '立刻追问时上下文里没带上前一条刚完成的骨架', detail: JSON.stringify(window.__VL_CALLS[1] || null) });
+      }
+      // 模拟 Q1 的图和详解在后台补齐到达
+      if (typeof window.__VL_FINISH_Q1 === 'function') window.__VL_FINISH_Q1();
+    },
+    () => {
+      const qasNow = document.querySelectorAll('#main .qa');
+      const qa1 = qasNow[0];
+      if (!qa1 || !qa1.querySelector('.dw svg') || !qa1.querySelector('details.fold-detail')) {
+        out.push({ where: '骨架即追问', kind: '后台补全完成后 Q1 卡片没局部补上配图与详细解释', detail: '' });
+      }
+      if (qa1 && qa1.querySelector('.enrich-bar')) out.push({ where: '骨架即追问', kind: '后台补全完成后状态条没消掉', detail: '' });
+      if (qasNow.length < 2) out.push({ where: '骨架即追问', kind: 'Q1 局部刷新后把后面的追问弄丢了', detail: '' });
+      checkStream('并行对话与后台补全以后');
+      // 地图里应包含并行对话且不重叠，然后切回主对话
+      document.getElementById('btn-map').click();
+    },
+    () => {
+      const mv = document.getElementById('mapview');
+      const roots = mv.querySelectorAll('.mblock.mb-root');
+      if (roots.length < 2) out.push({ where: '多对话', kind: '地图里没有列出并行对话', detail: 'root 块数 ' + roots.length });
+      const box = (el) => ({ l: parseFloat(el.style.left), t: parseFloat(el.style.top), w: el.offsetWidth, h: el.offsetHeight });
+      const all = [...mv.querySelectorAll('.mblock, .mn')].map(box);
+      if (all.some((p, i) => all.some((q, j) => j > i && p.l < q.l + q.w && q.l < p.l + p.w && p.t < q.t + q.h && q.t < p.t + p.h))) {
+        out.push({ where: '多对话', kind: '加入并行对话后地图里有块叠在一起', detail: '' });
+      }
+      document.getElementById('map-close').click();
+      document.querySelector('#chat-bar .chat-tab[data-go=""]').click();
+    },
+    () => {
+      if (!document.querySelector('#main .qa[data-qa="zz-check"]')) out.push({ where: '多对话', kind: '点切换栏「主对话」没切回主对话', detail: '' });
+      checkStream('切回主对话以后');
     },
   ];
   let i = 0;
@@ -828,13 +932,13 @@ const runner = `<script>
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-'));
 const file = path.join(tmp, 'index.html');
-fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+fs.writeFileSync(file, pageHtml.replace('<div class="app"', () => probe + '\n<div class="app"').replace(/<\/html>\s*$/, () => runner + '\n</html>\n'));
 
 let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=30000', '--dump-dom', 'file://' + file],
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=45000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);

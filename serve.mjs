@@ -382,9 +382,10 @@ function readJson(f) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
+let tmpSeq = 0;
 function writeJson(f, v) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  const tmp = `${f}.${process.pid}.tmp`;
+  const tmp = `${f}.${process.pid}.${++tmpSeq}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + '\n');
   fs.renameSync(tmp, f);
 }
@@ -536,6 +537,7 @@ async function ask(req, res, dir) {
       specText,
       question: rawQuestion || basePrompt,
       recent: typeof body.recent === 'string' ? body.recent : '',
+      sharedContext: typeof body.sharedContext === 'string' ? body.sharedContext : '',
       chain: typeof body.chain === 'string' ? body.chain : '',
       knowledgeCtx: kCtxInline,
       knowledgeCtxWithPaths: kCtx,

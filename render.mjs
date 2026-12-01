@@ -110,6 +110,7 @@ export function checkTopic(dir) {
     if (!str(qa.at)) errors.push(`${at}：缺 at（时间）`);
     if (qa.retell != null && (!str(qa.retell.qa) || !str(qa.thread))) errors.push(`${at}：retell 要有 qa，问答要有 thread`);
     else if (qa.retell && !ids.has(qa.retell.qa)) warnings.push(`${at}：复述的那个回答（${qa.retell.qa}）找不到了`);
+    if (qa.chat != null && (typeof qa.chat !== 'object' || Array.isArray(qa.chat) || !str(qa.thread))) errors.push(`${at}：chat 要是对象，问答要有 thread`);
     const blocks = Array.isArray(qa.blocks) ? qa.blocks : [];
     if (!blocks.length) errors.push(`${at}：blocks 是空的`);
     if (!blocks.some((b) => b?.t === 'view') && !qa.lesson) warnings.push(`${at}：没有可视化（view）`);
