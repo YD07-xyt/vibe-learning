@@ -61,11 +61,13 @@ node ~/.agents/skills/vibe-learning/setup.mjs
 - **追问**：哪一段没看懂，用鼠标选中它，点「问 AI」。
 - **复述**：鼠标移到回答上，点右上角的复述图标，用自己的话讲一遍。
 
-## 切换后端与模型
+## 切换后端、多 AI 协作与本地知识库
 
-- **网页里直接切换（推荐）**：点首页输入框下方或学习页顶栏的后端/模型按钮（如 `OpenCode · ...`），即可切换 **OpenCode / dsh / Claude Code**，从自动发现的列表里选模型或手动输入模型名，点「保存」后下次提问立即生效（按后端分别记住已选模型）。
-- **配置文件 / 环境变量**：网页保存的结果写在 `~/.vibe-learning/settings.json` 中（`agent`、`model`、`models`），也可直接编辑或通过 `VIBE_LEARNING_AGENT` / `VIBE_LEARNING_MODEL` 临时覆盖。
-- **默认值说明**：OpenCode 未指定模型且 `~/.config/opencode/opencode.json` 未设 `model` 时自动回退到 TUI 最近使用的模型；`dsh` 会自动通过临时 `--patch` 复用本地凭据及 `web` profile 中配置的自定义 provider，并在所选模型上覆盖 `agent-default-model`。
+- **网页端统一设置（推荐）**：点首页输入框下方或学习页顶栏的设置按钮（如 `OpenCode · ...` 或 `多 AI 协作`），包含两个标签页：
+  - **后端与模型**：支持 **单 AI**（切换 OpenCode / dsh / Claude Code 及自动发现的全部模型）与 **多 AI 协作**（跨后端分别为「骨架师 / 绘图师 / 深挖导师 / 开题与记忆 / 审校模型」指定模型）。开启 **直连流式加速**（默认开启）可免冷启动逐字输出；需写 `files/` 或联网查资料时自动回退本机后端。
+  - **本地知识库**：可配置**全局参考知识目录**与**当前项目专属目录**（支持 Markdown、文本、代码、PDF；项目目录优先），提问时毫秒级检索注入并在回答下方展示可点击预览的参考来源，同时可查看或清空自动维护的项目认知摘要。
+- **详细解释与跨模型审校**：多 AI 协作下，骨架几秒内流式上屏，原理图与默认折叠的「详细解释」并行补齐；鼠标移到回答右上角还可点盾牌图标按需请**另一家族模型**对照本地资料审校挑错。
+- **配置文件 / 环境变量**：设置保存在 `~/.vibe-learning/settings.json`，也可用 `VIBE_LEARNING_AGENT` / `VIBE_LEARNING_MODEL` / `VIBE_LEARNING_DIRECT_HTTP=0` 临时覆盖。
 
 ## 要知道的
 

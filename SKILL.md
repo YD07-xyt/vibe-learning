@@ -76,7 +76,8 @@ git -C "$VL" pull --ff-only
 - **打不开首页 / 没反应**：运行 `node "$VL/serve.mjs"` 看报错；日志在 `~/.vibe-learning/server.log`。端口被占了，告诉他是哪个程序占的，或者用 `VIBE_LEARNING_PORT` 换端口。
 - **提示找不到命令行工具**：确认当前后端（`curl -s --noproxy '*' http://127.0.0.1:4178/__vl` 里的 `agent`）对应的 `opencode` / `dsh` / `claude` 已安装并在 `PATH` 中。
 - **OpenCode 报错或额度不足**：先在终端跑一次 `opencode run "你好"` 排查模型/网络；若未在 `opencode.json` 设默认模型，可在 `~/.vibe-learning/settings.json` 指定 `"model": "provider/model"`。
-- **切到 dsh 时报错无凭据**：`dsh` 的 `headless` profile 默认禁用托管凭据存储，需配置环境变量/`~/.dsh/.env`，或在 `~/.dsh/profiles/headless/cordis.patch.yml` 启用 `credentials`、`authorization`、`deepseek-account`。
+- **切到 dsh 时提示凭据或模型问题**：服务已内置临时 `--patch` 自动启用本地凭据并继承 `web` profile 的自定义 provider；若仍失败，可在终端运行 `dsh --profile web` 确认登录状态。
+- **PDF 参考资料无法检索或预览**：确认系统已安装 `pdftotext`（Linux 可装 `poppler-utils`），然后在网页设置「本地知识库」中点「刷新索引」。
 - **切到 Claude Code 时提示未登录或连不上**：在终端运行 `claude` 登录并确认网络/代理可用。改过代理环境变量后先 `node "$VL/serve.mjs" stop` 再重新启动。
 
 ## 卸载

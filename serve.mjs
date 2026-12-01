@@ -22,7 +22,7 @@ import {
   formatKnowledgeContext, toPublicRefs, readKnowledgeFile, listSubDirs,
 } from './knowledge.mjs';
 import { resolveDirectSpec, startDirectHttp, needsAgentTools } from './llm.mjs';
-import { runCollabAsk } from './collab.mjs';
+import { runCollabAsk, pickReviewerTarget, buildReviewPrompts, buildMemoryPrompt } from './collab.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -190,6 +190,9 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       writeJson(f, body);
+      if (String(p.get('path') || '').startsWith('qa/')) {
+        scheduleMemoryUpdate(dir);
+      }
       return json(res, 200, { ok: true });
     }
     case 'DELETE doc': {
@@ -219,6 +222,12 @@ async function handle(req, res) {
     }
     case 'POST ask':
       return ask(req, res, dir);
+    case 'POST review':
+      return reviewQA(req, res, dir);
+    case 'POST memory':
+      return refreshMemoryNow(res, dir);
+    case 'DELETE memory':
+      return clearTopicMemory(res, dir);
     case 'PUT knowledge':
       return updateTopicKnowledge(req, res, dir);
     case 'GET kfile': {
@@ -566,6 +575,142 @@ async function ask(req, res, dir) {
   res.end(JSON.stringify(r.error
     ? { error: r.error, message: r.message, text: r.text }
     : { done: true, text: r.text, model: r.model, direct: !!r.direct, refs }) + '\n');
+}
+
+// ---------- 按需换 AI 审校（阶段 3） ----------
+function qaPlainAnswer(qa) {
+  const blocks = Array.isArray(qa?.blocks) ? qa.blocks : [];
+  return blocks.map((b) => {
+    if (!b) return '';
+    if (b.t === 'text' && typeof b.md === 'string') return b.md;
+    if (b.t === 'fold' && b.kind === 'detail' && typeof b.md === 'string') return '【详细解释】\n' + b.md;
+    if (b.t === 'view' && b.kind === 'steps' && Array.isArray(b.steps)) {
+      return '【图示步骤】' + b.steps.map((s) => s?.say || s?.md || '').filter(Boolean).join(' → ');
+    }
+    if (b.t === 'view' && b.alt) return `【配图：${b.title || ''}】${b.alt}`;
+    return '';
+  }).filter(Boolean).join('\n\n');
+}
+
+async function reviewQA(req, res, dir) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const qaId = String(body?.qaId || '').trim();
+  const topic = readJson(path.join(dir, 'topic.json')) || {};
+  const qa = ID.test(qaId) ? readJson(path.join(dir, 'data', 'qa', qaId + '.json')) : null;
+  const question = String(body?.question || qa?.q || '').trim();
+  const answerText = String(body?.answerText || qaPlainAnswer(qa) || '').trim();
+  if (!question || !answerText) return json(res, 400, { error: 'qa' });
+
+  const s = settings();
+  const cfgPayload = getSettingsPayload(false);
+  const avoidModel = String(body?.avoidModel || qa?.collab?.detail || qa?.collab?.skeleton || qa?.model || effectiveModel(agentKind()));
+  const target = pickReviewerTarget({
+    configured: savedRoles(s).review,
+    avoidModel,
+    backends: cfgPayload.backends,
+    defaultAgent: agentKind(),
+  });
+  const kRes = searchKnowledge({
+    query: [question, topic.title || ''].filter(Boolean).join(' '),
+    globalDirs: s.knowledgeDirs,
+    topicDirs: topic.knowledgeDirs,
+    root: ROOT,
+    limit: 4,
+    maxChars: 4000,
+  });
+  const kCtx = formatKnowledgeContext(kRes, { includePaths: false, includeFiles: false });
+  const prompts = buildReviewPrompts({ topic, question, answerText, knowledgeCtx: kCtx });
+
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+  const send = (o) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(o) + '\n'); };
+  const shortM = (m) => { const x = String(m || ''); const i = x.indexOf('/'); return i > 0 ? x.slice(i + 1) : x; };
+  send({ status: '正在请 ' + (shortM(target.model) || target.agent) + ' 审校' });
+
+  const run = runAgent({
+    agent: target.agent,
+    model: target.model,
+    cwd: dir,
+    tools: 'none',
+    system: prompts.system,
+    staticPrefix: prompts.staticPrefix,
+    prompt: prompts.prompt,
+    question,
+    maxTokens: 2048,
+    thinkingBudget: 1024,
+    onDelta: (d) => send({ delta: d }),
+  });
+  res.on('close', () => run.kill());
+  const r = await run.done;
+  if (res.destroyed || res.writableEnded) return;
+  if (r.error && !r.text) {
+    return res.end(JSON.stringify({ error: r.error, message: r.message }) + '\n');
+  }
+  let md = String(r.text || '').trim();
+  const fenced = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/i.exec(md);
+  if (fenced) md = fenced[1].trim();
+  const usedModel = r.model || target.model || target.agent;
+  const block = { t: 'fold', kind: 'review', title: 'AI 审校 · ' + shortM(usedModel), md };
+  return res.end(JSON.stringify({ done: true, model: usedModel, block }) + '\n');
+}
+
+// ---------- 动态项目认知摘要（阶段 3，后台异步维护） ----------
+const MEMORY_BUSY = new Set();
+function scheduleMemoryUpdate(dir, force = false) {
+  if (process.env.VIBE_LEARNING_NO_MEMORY === '1') return;
+  if (MEMORY_BUSY.has(dir)) return;
+  const topic = readJson(path.join(dir, 'topic.json'));
+  if (!topic) return;
+  const qas = listCol(path.join(dir, 'data'), 'qa', 'at').map((d) => d.data).filter((q) => q && !q.lesson);
+  const minQas = Number(process.env.VIBE_LEARNING_MEMORY_MIN) || 2;
+  if (!force) {
+    if (qas.length < minQas) return;
+    const lastAt = Date.parse(topic.memoryAt || '') || 0;
+    if (topic.memoryCount === qas.length && Date.now() - lastAt < 60_000) return;
+    if (Date.now() - lastAt < 15_000) return;
+  } else if (!qas.length) {
+    return;
+  }
+  MEMORY_BUSY.add(dir);
+  updateTopicMemory(dir, topic, qas)
+    .catch((e) => console.error(new Date().toISOString(), '更新认知摘要失败：', e?.message || e))
+    .finally(() => MEMORY_BUSY.delete(dir));
+}
+
+async function updateTopicMemory(dir, topic, qas) {
+  const { system, prompt } = buildMemoryPrompt({ topic, qas });
+  const runOpts = { cwd: dir, tools: 'none', system, prompt, maxTokens: 600, thinkingBudget: 1024 };
+  const run = collabMode() === 'collab' ? runRole('prep', runOpts) : runAgent(runOpts);
+  const r = await run.done;
+  if (r.error || !r.text || !r.text.trim()) return null;
+  const latest = readJson(path.join(dir, 'topic.json'));
+  if (!latest) return null;
+  const summary = r.text.trim().replace(/^```[^\n]*\n?|\n?```$/g, '').trim().slice(0, 650);
+  if (!summary) return null;
+  latest.memory = summary;
+  latest.memoryAt = new Date().toISOString();
+  latest.memoryCount = qas.length;
+  writeJson(path.join(dir, 'topic.json'), latest);
+  return latest;
+}
+
+async function refreshMemoryNow(res, dir) {
+  const topic = readJson(path.join(dir, 'topic.json'));
+  if (!topic) return json(res, 404, { error: 'not_found' });
+  const qas = listCol(path.join(dir, 'data'), 'qa', 'at').map((d) => d.data).filter((q) => q && !q.lesson);
+  if (!qas.length) return json(res, 200, { memory: topic.memory || '', memoryAt: topic.memoryAt || '' });
+  const updated = await updateTopicMemory(dir, topic, qas);
+  return json(res, 200, { memory: updated?.memory || topic.memory || '', memoryAt: updated?.memoryAt || topic.memoryAt || '' });
+}
+
+function clearTopicMemory(res, dir) {
+  const topic = readJson(path.join(dir, 'topic.json'));
+  if (!topic) return json(res, 404, { error: 'not_found' });
+  delete topic.memory;
+  delete topic.memoryAt;
+  delete topic.memoryCount;
+  writeJson(path.join(dir, 'topic.json'), topic);
+  return json(res, 200, { ok: true });
 }
 
 // ---------- 本机的 AI ----------

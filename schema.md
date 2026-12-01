@@ -5,7 +5,8 @@
 | 文件 | 谁写 | 内容 |
 |---|---|---|
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
-| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件。不写的话，只读得到项目自己的文件夹和 `sources` 里写的路径 |
+| `settings.json` | 学习者 / 网页设置 | `{"mode":"single"|"collab","agent":"opencode"|"dsh"|"claude","model":"...","models":{...},"roles":{...},"directHttp":true,"knowledgeDirs":["/path/to/kb"],"readAnywhere":false}` |
+| `_index/` | 服务 | 本地知识库 PDF 文本提取缓存（按路径、mtime、大小增量复用），下划线开头，不算项目 |
 | `server.log` | 服务 | 日志 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
 | `<slug>/data/qa/<id>.json` | 页面写 | 一次问答 |
@@ -34,6 +35,10 @@
   ],
   "brief": "底稿：整理好的事实、数字、学习者自己的情况。页面上的 AI 每次都会读到",
   "starters": ["可以从这里问起的问题，2 到 4 个"],
+  "knowledgeDirs": ["/path/to/project-docs"], // 可选：当前项目专属本地参考知识目录（检索优先级高于全局 knowledgeDirs）
+  "memory": "已掌握 / 关注卡点 / 偏好深度",     // 可选：后台异步维护的精炼认知进度摘要（≤650 字）
+  "memoryAt": "2026-12-01T00:00:00.000Z",      // 可选：上次更新认知摘要的时间
+  "memoryCount": 4,                            // 可选：上次总结时包含的问答数
   "createdAt": "2026-10-27T00:00:00.000Z",
   "preparing": true,                  // 只在刚开的项目上：后台还在起标题、写底稿；写好了就去掉
   "course": {                         // 只有课程项目有（做课程的工具写，公开版不带这个工具）：一门视频课的一集
@@ -66,6 +71,11 @@
     { "t": "text", "md": "……" },
     { "t": "view", "kind": "flow", "…": "…" }
   ],
+  "refs": [                            // 可选：本轮命中并参考的本地知识文件（页面显示可点击预览的参考标签）
+    { "path": "/path/to/file.md", "rel": "file.md", "name": "file.md", "heading": "章节名", "scope": "project" }
+  ],
+  "model": "claude-haiku-5-5 + ...",   // 可选：回答所用的模型摘要
+  "collab": { "skeleton": "...", "diagram": "...", "detail": "..." }, // 可选：多 AI 协作各角色所用模型
   "interrupted": true,                 // 可选：回答中途断了，存下的是收到的部分
   "marks": [                           // 可选：学习者在这个回答里标黄的地方
     { "start": 12, "end": 40, "text": "标记的原文" }  // 在回答文字（textContent）里的位置；对不上时按原文找
@@ -86,7 +96,7 @@
 课程笔记里另外两种块（只有做课程的工具写，页面上的 AI 不用）：
 
 - `{"t":"img","items":[{"src":"media/文件名.jpg","caption":"说明"}]}`：一排截图，点了看大图。
-- `{"t":"fold","kind":"raw"|"quiz","title":"……","md":"……"}`：折起来的一段。raw 是老师原话，quiz 是自测题（标题是题目，点开是答案）。
+- `{"t":"fold","kind":"raw"|"quiz"|"detail"|"review","title":"……","md":"……"}`：折起来的一段。`raw` 是老师原话，`quiz` 是自测题，`detail` 是多 AI 协作深挖导师生成的详细解释（默认折叠），`review` 是按需换 AI 审校追加的核对意见。
 
 文字里的时间（`0:41`、`0:41:12`，时:分 或 时:分:秒；`0:21–1:05` 算一个）在课程项目里会变成能点的链接，点了视频跳过去。
 

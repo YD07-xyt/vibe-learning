@@ -141,6 +141,10 @@ window.__VL_AI = (() => {
     },
   };
 })();
+window.__VL_REVIEW = (qa) => Promise.resolve({
+  model: 'demo/reviewer',
+  block: { t: 'fold', kind: 'review', title: 'AI 审校 · reviewer', md: '**核对结论**：主干准确；注意边界条件。' },
+});
 window.__VL_ERRORS = [];
 window.__VL_COURSE = ${JSON.stringify(!!readJson(path.join(dir, 'topic.json'))?.course)};
 window.__VL_PARTS = ${JSON.stringify([...new Set(qas.filter((q) => q.lesson && typeof q.lesson === 'object').sort((x, y) => String(x.at).localeCompare(String(y.at))).map((q) => q.lesson.part))])};
@@ -609,6 +613,7 @@ const runner = `<script>
       if (!document.querySelector('#main .qa[data-qa="zz-r1"]') || !document.querySelector('#main .qa[data-qa="zz-r2"]')) out.push({ where: '复述页', kind: '复述页里的问答没显示', detail: '' });
       if (document.querySelector('#main .qa[data-qa="zz-check"]')) out.push({ where: '复述页', kind: '复述页里还看得到原来的回答', detail: '' });
       if (document.querySelector('#main .rt')) out.push({ where: '复述页', kind: '复述页里的回答也有复述图标', detail: '' });
+      if (document.querySelector('#main .rv')) out.push({ where: '复述页', kind: '复述页里的回答不该有审校图标', detail: '' });
       const keeps = document.querySelectorAll('#main .qa[data-qa="zz-r1"] .keep');
       if (keeps.length !== 2) out.push({ where: '复述页', kind: '复述页里每张自己画的图都要能收进思维模型', detail: '有 ' + keeps.length + ' 个' });
       if (!document.querySelector('#main .keep.on[data-i="2"]') || document.querySelector('#main .keep.on[data-i="1"]')) out.push({ where: '复述页', kind: '收进思维模型的图没标对', detail: '' });
@@ -788,7 +793,20 @@ const runner = `<script>
       const det = document.querySelector('#qa-zz-check details.fold-detail');
       if (!det || det.open) out.push({ where: '详细解释', kind: '详细解释折叠块没画出或未默认折叠', detail: '' });
       else det.querySelector('summary').click();
-      checkStream('切换多 AI 协作以后');
+      // 按需换 AI 审校：按钮无混入文字，点开后自动追加并展开审校块
+      const rv = document.querySelector('#qa-zz-check .rv');
+      if (!rv) { out.push({ where: '审校', kind: '回答右上角没有审校图标', detail: '' }); return; }
+      if (/\\S/.test(rv.textContent)) out.push({ where: '审校', kind: '审校按钮里有文字，会混进回答偏移', detail: rv.textContent });
+      rv.click();
+    },
+    () => {
+      const rf = document.querySelector('#qa-zz-check details.fold-review');
+      if (!rf || !rf.open || !(rf.textContent || '').includes('核对结论')) {
+        out.push({ where: '审校', kind: '点审校图标后没追加或没自动展开审校块', detail: '' });
+      }
+      const rv = document.querySelector('#qa-zz-check .rv');
+      if (!rv || !rv.classList.contains('on')) out.push({ where: '审校', kind: '审校完成后审校图标没标亮', detail: '' });
+      checkStream('切换多 AI 协作与审校以后');
     },
   ];
   let i = 0;
